@@ -1,0 +1,298 @@
+// Integration tests against real kernel CEC adapters: the vivid test
+// driver's virtual HDMI input (acting as the TV, 0.0.0.0) wired to its HDMI
+// output (the device under test, 1.0.0.0). See "Testing against vivid" in
+// the README. The TV is the test binding's VividTv (raw ioctls, ported from
+// cec-rs's src/vivid_tests.rs).
+//
+// Skipped unless CEC_TEST_TV and CEC_TEST_PLAYBACK name the two CEC nodes
+// (CEC_TEST_REQUIRE=1 makes that a failure, for CI). The hotplug tests also
+// need CEC_TEST_VIDEO (the input's capture node) and CEC_TEST_CONNECT (the
+// value of its is_connected_to control that connects the output);
+// CEC_TEST_CTRL overrides the control id (default 0x00f0f071).
+import assert from 'node:assert/strict'
+import { afterEach, beforeEach, describe, test } from 'node:test'
+
+import { BROADCAST, cec, type CecDevice, frame, Op, PLAYBACK, Recorder, testBinding, TV, type VividTv } from '../helpers.mts'
+
+const { CecDevice: Device, KEY_CODES } = cec
+
+const env = process.env
+const tvPath = env.CEC_TEST_TV
+const playbackPath = env.CEC_TEST_PLAYBACK
+const hotplug =
+  env.CEC_TEST_VIDEO && env.CEC_TEST_CONNECT
+    ? { video: env.CEC_TEST_VIDEO, ctrl: Number(env.CEC_TEST_CTRL ?? 0x00f0f071), connect: Number(env.CEC_TEST_CONNECT) }
+    : undefined
+const DISCONNECT = 1
+/** How long to wait for anything that should happen "now": the bus is slow (~100 ms a frame). */
+const TIMEOUT = 5000
+const ADAPTER_OSD_NAME = 'vivid adapter'
+
+if (!tvPath || !playbackPath) {
+  if (env.CEC_TEST_REQUIRE) throw new Error('CEC_TEST_REQUIRE is set but CEC_TEST_TV/CEC_TEST_PLAYBACK are not')
+}
+const skip = !tvPath || !playbackPath ? 'set CEC_TEST_TV and CEC_TEST_PLAYBACK to run' : false
+const skipHotplug = skip || (!hotplug ? 'set CEC_TEST_VIDEO and CEC_TEST_CONNECT to run' : false)
+
+function setConnected(value: number) {
+  if (!hotplug) return
+  const set = testBinding.vividSetControl
+  if (!set) throw new Error('test binding has no vividSetControl (not built on Linux?)')
+  set(hotplug.video, hotplug.ctrl, value)
+}
+
+/** The TV side, with helpers modelled on cec-rs's vivid tests. */
+class Tv {
+  readonly tv: VividTv
+  constructor(tv: VividTv) {
+    this.tv = tv
+  }
+
+  static async open(): Promise<Tv> {
+    const open = testBinding.VividTv?.open
+    if (!open) throw new Error('test binding has no VividTv (not built on Linux?)')
+    return new Tv(await open(tvPath!))
+  }
+
+  async send(op: number, to: number, ...operands: number[]) {
+    const f = frame(TV, to, op, ...operands)
+    assert.ok(await this.tv.transmit(f), `TV: ${hex(f)} was not acked`)
+  }
+
+  /** Waits for a message with opcode `op` from `from` to `to`, skipping anything else. */
+  async expect(from: number, to: number, op: number): Promise<number[]> {
+    const deadline = Date.now() + TIMEOUT
+    const skipped: string[] = []
+    for (;;) {
+      const left = deadline - Date.now()
+      const m = left > 0 ? await this.tv.recv(left) : null
+      if (!m) throw new Error(`TV: no opcode 0x${op.toString(16)} ${from}->${to} within ${TIMEOUT} ms; saw ${skipped}`)
+      if (m[0] === ((from << 4) | to) && m[1] === op) return m.slice(2)
+      skipped.push(hex(m))
+    }
+  }
+
+  /** Discards whatever has arrived so far. */
+  async drain() {
+    while (await this.tv.recv(0)) {
+      /* discard */
+    }
+  }
+
+  /** Waits until the device has handled everything sent before now. */
+  async sync() {
+    await this.drain()
+    await this.send(Op.GiveDevicePowerStatus, PLAYBACK)
+    await this.expect(PLAYBACK, TV, Op.ReportPowerStatus)
+  }
+
+  close() {
+    this.tv.close()
+  }
+}
+
+const hex = (f: number[]) => f.map((b) => b.toString(16).padStart(2, '0')).join(':')
+
+interface Bench {
+  tv: Tv
+  device: CecDevice
+  rec: Recorder
+}
+
+const cleanup: Array<() => unknown> = []
+
+async function start(options: { osdName?: string; wakeTV?: boolean } = {}): Promise<Bench> {
+  const tv = await Tv.open()
+  cleanup.push(() => tv.close())
+  const device = await Device.open({ path: playbackPath!, osdName: ADAPTER_OSD_NAME, ...options })
+  cleanup.push(() => device.close())
+  const rec = new Recorder(device)
+  await rec.waitFor('connected', TIMEOUT)
+  await tv.drain()
+  return { tv, device, rec }
+}
+
+/** Asserts that the next events (from now, after clearing) are exactly `names`. */
+async function nextEvents(rec: Recorder, names: string[]) {
+  await rec.waitCount(names.length, TIMEOUT)
+  assert.deepEqual(rec.names(), names)
+}
+
+describe('vivid', { skip, concurrency: false }, () => {
+  beforeEach(() => {
+    // A failed hotplug test could have left the output unplugged.
+    if (hotplug) setConnected(hotplug.connect)
+  })
+  afterEach(async () => {
+    for (const fn of cleanup.splice(0).reverse()) await fn()
+    if (hotplug) setConnected(hotplug.connect)
+  })
+
+  test('claims a playback address and reports connected', async () => {
+    const { device } = await start()
+    assert.equal(device.connected, true)
+    assert.equal(device.physicalAddress, '1.0.0.0')
+    assert.equal(device.logicalAddress, PLAYBACK)
+    assert.equal(device.osdName, ADAPTER_OSD_NAME)
+  })
+
+  test('answers the TV: OSD name (from the adapter), power, menu, physical address', async () => {
+    const { tv } = await start()
+    // The kernel answers <Give OSD Name> itself with the adapter's name, and
+    // doesn't pass the query on: exactly one reply.
+    await tv.send(Op.GiveOsdName, PLAYBACK)
+    await tv.send(Op.GiveDevicePowerStatus, PLAYBACK)
+    const names: string[] = []
+    for (;;) {
+      const m = await tv.tv.recv(TIMEOUT)
+      assert.ok(m, 'no <Report Power Status>')
+      if (m[0]! >> 4 !== PLAYBACK) continue
+      if (m[1] === Op.SetOsdName) names.push(Buffer.from(m.slice(2)).toString())
+      if (m[1] === Op.ReportPowerStatus) {
+        assert.deepEqual(m.slice(2), [0x00], 'power status: on')
+        break
+      }
+    }
+    assert.deepEqual(names, [ADAPTER_OSD_NAME])
+
+    await tv.send(Op.MenuRequest, PLAYBACK, 0x02)
+    assert.deepEqual(await tv.expect(PLAYBACK, TV, Op.MenuStatus), [0x00], 'menu: activated')
+
+    await tv.send(Op.GivePhysicalAddr, PLAYBACK)
+    assert.deepEqual(await tv.expect(PLAYBACK, BROADCAST, Op.ReportPhysicalAddr), [0x10, 0x00, 0x04])
+  })
+
+  test('remote keys', async () => {
+    const { tv, rec } = await start()
+    rec.clear()
+    await tv.send(Op.UserControlPressed, PLAYBACK, KEY_CODES.Up)
+    await tv.send(Op.UserControlReleased, PLAYBACK)
+    // A different key without a release releases the first.
+    await tv.send(Op.UserControlPressed, PLAYBACK, KEY_CODES.Select)
+    await tv.send(Op.UserControlPressed, PLAYBACK, KEY_CODES.RootMenu)
+    await tv.send(Op.UserControlReleased, PLAYBACK)
+    await rec.waitCount(6, TIMEOUT)
+    assert.deepEqual(
+      rec.events.map((e) => e.arg),
+      [
+        { key: 'Up', code: 0x01, pressed: true },
+        { key: 'Up', code: 0x01, pressed: false },
+        { key: 'Select', code: 0x00, pressed: true },
+        { key: 'Select', code: 0x00, pressed: false },
+        { key: 'RootMenu', code: 0x09, pressed: true },
+        { key: 'RootMenu', code: 0x09, pressed: false },
+      ],
+    )
+  })
+
+  test('oneTouchPlay, then standbyTV without a standby event of our own', async () => {
+    const { tv, device, rec } = await start()
+    rec.clear()
+    device.oneTouchPlay()
+    await tv.expect(PLAYBACK, TV, Op.ImageViewOn)
+    assert.deepEqual(await tv.expect(PLAYBACK, BROADCAST, Op.ActiveSource), [0x10, 0x00])
+    await nextEvents(rec, ['activeSource'])
+    assert.equal(device.active, true)
+
+    rec.clear()
+    device.standbyTV()
+    await tv.expect(PLAYBACK, TV, Op.Standby)
+    // The kernel reports the result of our own <Standby> on the receive
+    // queue; it must not come back as a standby event.
+    await tv.sync()
+    assert.deepEqual(rec.names(), [], 'standbyTV produced events')
+    assert.equal(device.active, true)
+  })
+
+  test('wakeTV: One Touch Play on connect', async () => {
+    const tv = await Tv.open()
+    cleanup.push(() => tv.close())
+    const device = await Device.open({ path: playbackPath!, osdName: ADAPTER_OSD_NAME, wakeTV: true })
+    cleanup.push(() => device.close())
+    const rec = new Recorder(device)
+    await tv.expect(PLAYBACK, TV, Op.ImageViewOn)
+    assert.deepEqual(await tv.expect(PLAYBACK, BROADCAST, Op.ActiveSource), [0x10, 0x00])
+    await rec.waitFor('activeSource', TIMEOUT)
+    assert.deepEqual(rec.names(), ['connected', 'activeSource'])
+  })
+
+  test('standby from the TV, directed and broadcast', async () => {
+    const { tv, rec } = await start()
+    rec.clear()
+    await tv.send(Op.Standby, PLAYBACK)
+    await tv.send(Op.Standby, BROADCAST)
+    await nextEvents(rec, ['standby', 'standby'])
+  })
+
+  test('active source tracking', async () => {
+    const { tv, device, rec } = await start()
+    rec.clear()
+    await tv.send(Op.SetStreamPath, BROADCAST, 0x10, 0x00)
+    await rec.waitFor('activeSource', TIMEOUT)
+    assert.deepEqual(await tv.expect(PLAYBACK, BROADCAST, Op.ActiveSource), [0x10, 0x00])
+    assert.equal(device.active, true)
+
+    await tv.send(Op.ActiveSource, BROADCAST, 0x20, 0x00)
+    await tv.send(Op.RoutingChange, BROADCAST, 0x20, 0x00, 0x10, 0x00)
+    await tv.send(Op.RoutingChange, BROADCAST, 0x10, 0x00, 0x30, 0x00)
+    await nextEvents(rec, ['activeSource', 'inactiveSource', 'activeSource', 'inactiveSource'])
+    assert.equal(device.active, false)
+
+    // <Request Active Source> is only answered while active.
+    await tv.drain()
+    await tv.send(Op.SetStreamPath, BROADCAST, 0x10, 0x00)
+    await tv.expect(PLAYBACK, BROADCAST, Op.ActiveSource)
+    await tv.send(Op.RequestActiveSource, BROADCAST)
+    assert.deepEqual(await tv.expect(PLAYBACK, BROADCAST, Op.ActiveSource), [0x10, 0x00])
+  })
+
+  test('events() as an async iterator', async () => {
+    const { tv, device } = await start()
+    const it = device.events()
+    await tv.send(Op.UserControlPressed, PLAYBACK, KEY_CODES.Play)
+    await tv.send(Op.UserControlReleased, PLAYBACK)
+    assert.deepEqual((await it.next()).value, { type: 'key', key: 'Play', code: 0x44, pressed: true })
+    assert.deepEqual((await it.next()).value, { type: 'key', key: 'Play', code: 0x44, pressed: false })
+    await it.return!()
+  })
+
+  test('close stops within ~250 ms and releases the adapter', async () => {
+    const { device, rec } = await start()
+    const t0 = performance.now()
+    await device.close()
+    const took = performance.now() - t0
+    assert.ok(took < 600, `close took ${took.toFixed(0)} ms`)
+    assert.ok(rec.names().includes('close'))
+    // The fd is closed: the adapter can be opened and claimed again.
+    const again = await Device.open({ path: playbackPath!, osdName: ADAPTER_OSD_NAME })
+    cleanup.push(() => again.close())
+    await new Recorder(again).waitFor('connected', TIMEOUT)
+    assert.equal(again.logicalAddress, PLAYBACK)
+  })
+
+  test('hotplug: disconnected and connected', { skip: skipHotplug }, async () => {
+    const { device, rec } = await start()
+    rec.clear()
+    setConnected(DISCONNECT)
+    await rec.waitFor('disconnected', TIMEOUT)
+    assert.equal(device.connected, false)
+    assert.equal(device.physicalAddress, null)
+    setConnected(hotplug!.connect)
+    await rec.waitFor('connected', TIMEOUT)
+    assert.deepEqual(rec.names(), ['disconnected', 'connected'])
+    assert.equal(device.physicalAddress, '1.0.0.0')
+    assert.equal(device.logicalAddress, PLAYBACK)
+  })
+
+  test('open while unplugged, connected once plugged in', { skip: skipHotplug }, async () => {
+    setConnected(DISCONNECT)
+    const device = await Device.open({ path: playbackPath!, osdName: ADAPTER_OSD_NAME })
+    cleanup.push(() => device.close())
+    const rec = new Recorder(device)
+    assert.equal(device.physicalAddress, null)
+    setConnected(hotplug!.connect)
+    await rec.waitFor('connected', TIMEOUT)
+    assert.equal(device.physicalAddress, '1.0.0.0')
+  })
+})
+

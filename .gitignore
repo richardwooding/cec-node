@@ -1,0 +1,9 @@
+/target/
+/node_modules/
+/dist/
+/build/
+/npm/
+/artifacts/
+/native/*.node
+*.node
+.DS_Store

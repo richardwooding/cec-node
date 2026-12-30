@@ -1,0 +1,76 @@
+{
+  "name": "cec-playback",
+  "version": "0.1.1",
+  "description": "A small HDMI-CEC playback device for Linux on the kernel CEC framework (/dev/cecN): remote keys, One Touch Play, standby. No libcec.",
+  "keywords": [
+    "cec",
+    "hdmi-cec",
+    "hdmi",
+    "raspberry-pi",
+    "remote",
+    "linux",
+    "magicmirror",
+    "node-red",
+    "homebridge"
+  ],
+  "license": "MIT",
+  "author": "Richard Wooding",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/richardwooding/cec-node.git"
+  },
+  "homepage": "https://github.com/richardwooding/cec-node#readme",
+  "bugs": "https://github.com/richardwooding/cec-node/issues",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/",
+    "native/index.js",
+    "native/index.d.ts",
+    "native/*.node"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "napi": {
+    "binaryName": "cec-playback",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "armv7-unknown-linux-gnueabihf",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin"
+    ]
+  },
+  "scripts": {
+    "build": "npm run build:native && npm run build:ts",
+    "build:native": "napi build --platform --release --output-dir native --js index.js --dts index.d.ts",
+    "build:native:debug": "napi build --platform --output-dir native --js index.js --dts index.d.ts",
+    "build:native:test": "napi build --platform --features test-helpers --output-dir build/test --no-js --dts index.d.ts",
+    "build:ts": "node scripts/clean-dist.mjs && tsc -p tsconfig.build.json && node scripts/write-esm.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "cargo fmt --check && cargo clippy --all-targets --features test-helpers -- -D warnings",
+    "test": "node --test --test-concurrency=1 test/unit/*.test.mts",
+    "test:vivid": "node --test --test-concurrency=1 test/vivid/*.test.mts"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.13.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,165 @@
+name: publish
+# Builds the native binding for every platform and publishes ONE npm
+# package, `cec-playback`, with all the prebuilt binaries in native/ next to
+# the napi-rs loader (native/index.js), which picks the one for the running
+# platform (glibc or musl, arm or arm64, darwin). There are no per-platform
+# packages or optionalDependencies. Runs when a GitHub release is published;
+# workflow_dispatch does everything with `npm publish --dry-run`. It never
+# runs on push.
+#
+# Authentication, and the first-publish bootstrap: npm Trusted Publishing
+# (OIDC: no stored token, provenance added by npm) can only be configured
+# on a package that already exists. So the very first release is published
+# with an automation token in the NPM_TOKEN repository secret (with
+# --provenance, which uses this job's OIDC token). Then configure the
+# trusted publisher on npmjs.com (repository richardwooding/cec-node,
+# workflow publish.yml, environment npm), delete the NPM_TOKEN secret, and
+# later releases publish through OIDC.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # glibc builds use napi-rs's cross toolchain (glibc 2.17), so they
+          # load on old distributions (Raspberry Pi OS bullseye and later),
+          # not just on the runner's glibc.
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-gnu, flags: --use-napi-cross }
+          - { host: ubuntu-latest, target: aarch64-unknown-linux-gnu, flags: --use-napi-cross }
+          - { host: ubuntu-latest, target: armv7-unknown-linux-gnueabihf, flags: --use-napi-cross }
+          # musl with cargo-zigbuild; a cdylib needs a dynamically linked CRT.
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-musl, flags: -x, rustflags: -C target-feature=-crt-static }
+          - { host: ubuntu-latest, target: aarch64-unknown-linux-musl, flags: -x, rustflags: -C target-feature=-crt-static }
+          # macOS: only reports "unsupported", so apps can be developed on a Mac.
+          - { host: macos-latest, target: aarch64-apple-darwin }
+          - { host: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - if: matrix.flags == '-x'
+        uses: mlugg/setup-zig@v2
+      - run: npm ci
+      - name: Build
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.flags }} --output-dir native --js index.js --dts index.d.ts
+      - name: The generated loader matches the committed one
+        run: git diff --exit-code native/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bindings-${{ matrix.target }}
+          path: native/*.node
+          if-no-files-found: error
+
+  # Loads each binary on its platform (in containers with an older glibc,
+  # or musl, where that is the point) and runs scripts/smoke.mjs.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-gnu, image: "node:22-bullseye" }
+          - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, image: "node:22-bullseye" }
+          - { host: ubuntu-latest, target: armv7-unknown-linux-gnueabihf, image: "node:22-bullseye", platform: linux/arm/v7 }
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-musl, image: "node:22-alpine" }
+          - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, image: "node:22-alpine" }
+          - { host: macos-latest, target: aarch64-apple-darwin }
+          - { host: macos-15-intel, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ts
+      - uses: actions/download-artifact@v4
+        with:
+          name: bindings-${{ matrix.target }}
+          path: native
+      - if: matrix.platform
+        uses: docker/setup-qemu-action@v3
+      - if: matrix.image == ''
+        run: node scripts/smoke.mjs
+      - if: matrix.image != ''
+        run: |
+          docker run --rm ${{ matrix.platform && format('--platform {0}', matrix.platform) || '' }} \
+            -v "$PWD:/src" -w /src ${{ matrix.image }} node scripts/smoke.mjs
+
+  publish:
+    needs: smoke
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing (OIDC) and provenance
+    steps:
+      - uses: actions/checkout@v5
+      # No registry-url: setup-node would write an .npmrc with a placeholder
+      # token, which must not shadow OIDC. The token path writes its own.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest && npm --version
+      - run: npm ci
+      - name: Check the tag matches package.json and Cargo.toml
+        if: github.event_name == 'release'
+        run: |
+          pkg=$(node -p 'require("./package.json").version')
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "${GITHUB_REF_NAME#v}" = "$pkg" || { echo "tag $GITHUB_REF_NAME != package.json $pkg"; exit 1; }
+          test "$pkg" = "$crate" || { echo "package.json $pkg != Cargo.toml $crate"; exit 1; }
+      - run: npm run build:ts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bindings-*
+          path: native
+          merge-multiple: true
+      - name: Check every target's binary is in the package
+        run: |
+          missing=0
+          # The loader's file names: cec-playback.<platform>-<arch>[-<abi>].node
+          for name in linux-x64-gnu linux-arm64-gnu linux-arm-gnueabihf linux-x64-musl linux-arm64-musl darwin-x64 darwin-arm64; do
+            f="native/cec-playback.$name.node"
+            if [ -f "$f" ]; then ls -l "$f"; else echo "::error::missing $f"; missing=1; fi
+          done
+          test "$(find native -name '*.node' | wc -l)" -eq "$(node -p 'require("./package.json").napi.targets.length')" || missing=1
+          exit $missing
+      - name: The package loads its linux-x64-gnu binary
+        run: node scripts/smoke.mjs
+      - run: npm pack --dry-run
+      - name: Publish
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ github.event_name != 'release' && '1' || '' }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "Publishing with the NPM_TOKEN secret (first-publish bootstrap), with provenance."
+            echo "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$HOME/.npmrc"
+            npm publish --access public --provenance ${DRY_RUN:+--dry-run}
+          else
+            if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+              echo "::error::No NPM_TOKEN secret and no OIDC token (id-token: write): cannot authenticate to npm."
+              exit 1
+            fi
+            echo "Publishing with npm Trusted Publishing (OIDC); npm adds provenance."
+            # Fails with ENEEDAUTH/E404 if no trusted publisher is configured
+            # on npmjs.com for this repository, workflow and environment.
+            npm publish --access public ${DRY_RUN:+--dry-run}
+          fi

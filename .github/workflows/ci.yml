@@ -1,0 +1,61 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: armv7-unknown-linux-gnueabihf, aarch64-apple-darwin
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --features test-helpers -- -D warnings
+      - name: Check for Linux arm (32-bit) and macOS
+        run: |
+          cargo check --features test-helpers --target armv7-unknown-linux-gnueabihf
+          cargo check --features test-helpers --target aarch64-apple-darwin
+      - run: npm run typecheck
+      - name: The committed loader and its types match the Rust code
+        run: |
+          npm run build:native:debug
+          git diff --exit-code native/
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 24 }
+          - { os: ubuntu-latest, node: 22 }
+          - { os: ubuntu-latest, node: 26 }
+          - { os: ubuntu-24.04-arm, node: 24 }
+          - { os: macos-latest, node: 24 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ts
+      # The test binding adds a mock transport (and, on Linux, a vivid TV)
+      # for the tests; it is never published.
+      - run: npm run build:native:test
+      - run: npm test
+      - name: Release build loads and runs
+        run: |
+          npm run build:native
+          node scripts/smoke.mjs
