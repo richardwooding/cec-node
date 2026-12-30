@@ -25,6 +25,8 @@ jobs:
         run: |
           cargo check --features test-helpers --target armv7-unknown-linux-gnueabihf
           cargo check --features test-helpers --target aarch64-apple-darwin
+      # The tests import the compiled dist/, so build it before typechecking.
+      - run: npm run build:ts
       - run: npm run typecheck
       - name: The committed loader and its types match the Rust code
         run: |
