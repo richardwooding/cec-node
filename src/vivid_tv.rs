@@ -297,6 +297,8 @@ impl VividTv {
 
 /// Sets a V4L2 control: vivid's `hdmi_000_0_is_connected_to` on the
 /// input's capture node does the hotplug.
+// Exported to JS only; the Rust test target never calls it.
+#[cfg_attr(test, allow(dead_code))]
 #[napi]
 pub fn vivid_set_control(video: String, id: u32, value: i32) -> Result<()> {
     let f = OpenOptions::new()

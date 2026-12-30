@@ -318,14 +318,13 @@ describe('close and errors', () => {
     await device.close()
   })
 
-  test('await using closes the device', async () => {
+  // `await using` calls [Symbol.asyncDispose](). The syntax needs Node 24+
+  // and the package supports Node 22, so call the protocol directly.
+  test('Symbol.asyncDispose closes the device (await using)', async () => {
     const bus = new testBinding.MockBus()
-    let device: Device
-    {
-      await using d = await CecDevice.open({ path: bus.path })
-      device = d
-      assert.equal(d.closed, false)
-    }
+    const device: Device = await CecDevice.open({ path: bus.path })
+    assert.equal(device.closed, false)
+    await device[Symbol.asyncDispose]()
     assert.equal(device.closed, true)
   })
 })

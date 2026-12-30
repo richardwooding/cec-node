@@ -83,7 +83,7 @@ The CEC protocol runs on a native thread, never on the event loop; events
 are queued to JavaScript without blocking it. Listeners added right after
 `await CecDevice.open()` see every event, including the first `connected`.
 An open device keeps the process alive, like a listening socket:
-`close()` it (or `await using device = await CecDevice.open()`) to let the
+`close()` it (or, on Node 24+, `await using device = await CecDevice.open()`) to let the
 process exit.
 
 [`examples/remote.mjs`](examples/remote.mjs) prints the keys you press:
