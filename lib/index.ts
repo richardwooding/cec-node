@@ -1,7 +1,7 @@
 /**
  * A small HDMI-CEC playback device for Linux, on the kernel CEC framework
- * (`/dev/cecN`): remote keys, One Touch Play, standby, active source and
- * connection events. Node.js bindings for the Rust crate `cec-playback`.
+ * (`/dev/cecN`): remote keys, One Touch Play, standby, volume keys, active
+ * source and connection events. Node.js bindings for the Rust crate `cec-playback`.
  *
  * @example
  * ```ts
@@ -23,6 +23,19 @@ import { KEY_CODES, KEY_NAMES, type KeyName } from './keys.js'
 
 export { KEY_CODES, KEY_NAMES, type KeyName }
 
+/**
+ * Where {@link CecDevice.volumeUp}, {@link CecDevice.volumeDown} and
+ * {@link CecDevice.mute} send their keys:
+ *
+ * - `'auto'`: the audio system (logical address 5) if one has been seen on
+ *   the bus ({@link CecDevice.audioSystemPresent}), otherwise the TV.
+ * - `'tv'`: always the TV (logical address 0).
+ * - `'audioSystem'`: always the audio system (logical address 5).
+ */
+export type VolumeTarget = 'auto' | 'tv' | 'audioSystem'
+
+const VOLUME_TARGETS: readonly string[] = ['auto', 'tv', 'audioSystem']
+
 /** Options for {@link CecDevice.open}. */
 export interface OpenOptions {
   /** The CEC device node. Default `/dev/cec0`. */
@@ -38,6 +51,11 @@ export interface OpenOptions {
    * TV is connected, including right after opening. Default `false`.
    */
   wakeTV?: boolean
+  /**
+   * Where the volume keys go (see {@link VolumeTarget}). Default `'auto'`:
+   * the audio system if one has been seen, otherwise the TV.
+   */
+  volumeTarget?: VolumeTarget
 }
 
 /** A remote-control key press or release. Every press is followed by a release. */
@@ -203,16 +221,22 @@ export class CecDevice extends EventEmitter<CecDeviceEvents> {
    * `video` group…), `ERR_CEC_NATIVE_LOAD` if this Linux platform has no
    * prebuilt binary.
    *
+   * A `volumeTarget` other than `'auto'`, `'tv'` or `'audioSystem'`
+   * rejects with a `TypeError`.
+   *
    * The address claim happens in the background: `connected` follows once
    * the TV is there. Attach listeners right after the `await`; events are
    * delivered on later turns of the event loop, so none are missed.
    */
   static async open(options: OpenOptions = {}): Promise<CecDevice> {
-    const { path = '/dev/cec0', osdName = '', wakeTV = false } = options
+    const { path = '/dev/cec0', osdName = '', wakeTV = false, volumeTarget = 'auto' } = options
+    if (!VOLUME_TARGETS.includes(volumeTarget)) {
+      throw new TypeError(`cec: volumeTarget must be 'auto', 'tv' or 'audioSystem', not ${JSON.stringify(volumeTarget)}`)
+    }
     const { NativeDevice } = loadBinding()
     const native = new NativeDevice()
     const device = new CecDevice(native)
-    const error = native.open(path, osdName, wakeTV, (ev) => device.#dispatch(ev))
+    const error = native.open(path, osdName, wakeTV, volumeTarget, (ev) => device.#dispatch(ev))
     if (error) throw toCecError(error)
     return device
   }
@@ -249,6 +273,17 @@ export class CecDevice extends EventEmitter<CecDeviceEvents> {
   /** Whether this device is the active source. */
   get active(): boolean {
     return this.#native.active
+  }
+
+  /**
+   * Whether an audio system (logical address 5) has been seen on the bus:
+   * any message from it, such as its answer to the `<Give System Audio
+   * Mode Status>` the device sends each time it connects. Reset when the
+   * HDMI link goes away; `false` once closed. With `volumeTarget: 'auto'`
+   * this decides where the volume keys go.
+   */
+  get audioSystemPresent(): boolean {
+    return this.#native.audioSystemPresent
   }
 
   /** The name the TV shows for this device (after truncation; `Linux` if none was given). */
@@ -292,6 +327,27 @@ export class CecDevice extends EventEmitter<CecDeviceEvents> {
   /** Asks the TV to go to standby. Throws `ERR_CEC_CLOSED` after {@link close}. */
   standbyTV(): void {
     this.#check(this.#native.standbyTv())
+  }
+
+  /**
+   * Presses and releases Volume Up (`<User Control Pressed>` then
+   * `<User Control Released>`) on the audio system, or on the TV when
+   * there is none (see {@link OpenOptions.volumeTarget}). Like
+   * {@link standbyTV}, it doesn't wait for an answer. Throws
+   * `ERR_CEC_CLOSED` after {@link close}.
+   */
+  volumeUp(): void {
+    this.#check(this.#native.volumeUp())
+  }
+
+  /** Presses and releases Volume Down; see {@link volumeUp}. */
+  volumeDown(): void {
+    this.#check(this.#native.volumeDown())
+  }
+
+  /** Presses and releases Mute, which toggles muting as on a remote; see {@link volumeUp}. */
+  mute(): void {
+    this.#check(this.#native.mute())
   }
 
   /**

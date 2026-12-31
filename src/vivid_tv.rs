@@ -18,9 +18,10 @@ use std::time::{Duration, Instant};
 
 use cec_playback::abi::{
     CecEvent, CecLogAddrs, CecMsg, V4l2Control, CEC_ADAP_S_LOG_ADDRS, CEC_DQEVENT,
-    CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_TV, CEC_MAX_MSG_SIZE, CEC_MODE_FOLLOWER,
-    CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_TV, CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_TV,
-    CEC_RECEIVE, CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK, CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
+    CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_AUDIOSYSTEM, CEC_LOG_ADDR_TYPE_TV, CEC_MAX_MSG_SIZE,
+    CEC_MODE_FOLLOWER, CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM, CEC_OP_ALL_DEVTYPE_TV,
+    CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM, CEC_OP_PRIM_DEVTYPE_TV, CEC_RECEIVE,
+    CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK, CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -39,9 +40,10 @@ fn err(what: &str, e: io::Error) -> Error {
     Error::from_reason(format!("vivid TV: {what}: {e}"))
 }
 
-/// Claims logical address 0 as a TV, starting from scratch so that the
+/// Claims logical address 0 as a TV (and, with `audio_system`, 5 as an
+/// audio system on the same adapter), starting from scratch so that the
 /// test doesn't depend on what an earlier run left configured.
-fn claim(fd: RawFd) -> Result<()> {
+fn claim(fd: RawFd, audio_system: bool) -> Result<()> {
     let mut mode = CEC_MODE_INITIATOR | CEC_MODE_FOLLOWER;
     // SAFETY: CEC_S_MODE takes a __u32.
     unsafe { ioctl(fd, CEC_S_MODE, &mut mode) }.map_err(|e| err("set mode", e))?;
@@ -59,6 +61,12 @@ fn claim(fd: RawFd) -> Result<()> {
     la.primary_device_type[0] = CEC_OP_PRIM_DEVTYPE_TV;
     la.log_addr_type[0] = CEC_LOG_ADDR_TYPE_TV;
     la.all_device_types[0] = CEC_OP_ALL_DEVTYPE_TV;
+    if audio_system {
+        la.num_log_addrs = 2;
+        la.primary_device_type[1] = CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM;
+        la.log_addr_type[1] = CEC_LOG_ADDR_TYPE_AUDIOSYSTEM;
+        la.all_device_types[1] = CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM;
+    }
     // SAFETY: as above. Blocking fd: returns when the claim is done.
     unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut la) }.map_err(|e| err("claim", e))?;
     if la.log_addr[0] != 0 {
@@ -67,10 +75,16 @@ fn claim(fd: RawFd) -> Result<()> {
             la.log_addr[0]
         )));
     }
+    if audio_system && la.log_addr[1] != 5 {
+        return Err(Error::from_reason(format!(
+            "vivid TV: got audio system address {}, not 5",
+            la.log_addr[1]
+        )));
+    }
     Ok(())
 }
 
-pub struct OpenTask(String);
+pub struct OpenTask(String, bool);
 
 impl Task for OpenTask {
     type Output = File;
@@ -82,7 +96,7 @@ impl Task for OpenTask {
             .write(true)
             .open(&self.0)
             .map_err(|e| err(&format!("open {}", self.0), e))?;
-        claim(file.as_raw_fd())?;
+        claim(file.as_raw_fd(), self.1)?;
         Ok(file)
     }
 
@@ -176,10 +190,11 @@ pub struct VividTv {
 
 #[napi]
 impl VividTv {
-    /// Opens the vivid HDMI input's CEC node and claims the TV address.
+    /// Opens the vivid HDMI input's CEC node and claims the TV address
+    /// (and 5 as an audio system too, with `audio_system`).
     #[napi(ts_return_type = "Promise<VividTv>")]
-    pub fn open(path: String) -> AsyncTask<OpenTask> {
-        AsyncTask::new(OpenTask(path))
+    pub fn open(path: String, audio_system: Option<bool>) -> AsyncTask<OpenTask> {
+        AsyncTask::new(OpenTask(path, audio_system.unwrap_or(false)))
     }
 
     fn file(&self) -> Result<Arc<File>> {

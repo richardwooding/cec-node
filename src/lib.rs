@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cec_playback::{
     Device, Error as CecError, Event, EventSink, LogicalAddr, Options, PhysAddr, State, StopToken,
+    VolumeTarget,
 };
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -166,6 +167,19 @@ pub struct NativeState {
     pub logical_address: Option<u32>,
 }
 
+/// The JS `volumeTarget` option as the crate's [`VolumeTarget`].
+fn parse_volume_target(s: &str) -> Result<VolumeTarget> {
+    match s {
+        "auto" => Ok(VolumeTarget::Auto),
+        "tv" => Ok(VolumeTarget::Tv),
+        "audioSystem" => Ok(VolumeTarget::AudioSystem),
+        other => Err(Error::new(
+            Status::InvalidArg,
+            format!("cec: volumeTarget must be 'auto', 'tv' or 'audioSystem', not {other:?}"),
+        )),
+    }
+}
+
 struct Running {
     device: Arc<Device<AnyTransport>>,
     stop: StopToken,
@@ -199,18 +213,22 @@ impl NativeDevice {
     }
 
     /// Opens the adapter at `path` with OSD name `osd_name` and starts the
-    /// device thread. Returns why it could not be opened (structured, so
-    /// JS gets the errno) instead of throwing; `null` on success.
+    /// device thread. The volume target is `auto`, `tv` or `audioSystem`
+    /// (anything else throws). Returns why the adapter could not be opened
+    /// (structured, so JS gets the errno) instead of throwing; `null` on
+    /// success.
     #[napi(
-        ts_args_type = "path: string, osdName: string, wakeTv: boolean, onEvent: (event: NativeEvent) => void"
+        ts_args_type = "path: string, osdName: string, wakeTv: boolean, volumeTarget: 'auto' | 'tv' | 'audioSystem', onEvent: (event: NativeEvent) => void"
     )]
     pub fn open(
         &self,
         path: String,
         osd_name: String,
         wake_tv: bool,
+        volume_target: String,
         on_event: EventCallback,
     ) -> Result<Option<NativeError>> {
+        let volume_target = parse_volume_target(&volume_target)?;
         let mut running = lock(&self.running);
         if running.is_some() {
             return Err(Error::from_reason("cec: device is already open"));
@@ -222,6 +240,7 @@ impl NativeDevice {
         let callback = Arc::new(on_event);
         let options = Options {
             wake_tv,
+            volume_target,
             ..Options::default()
         };
         let device = Arc::new(Device::new(transport, options, JsSink(callback.clone())));
@@ -272,9 +291,37 @@ impl NativeDevice {
         self.device().map(|d| d.standby_tv()).is_some()
     }
 
+    /// Presses and releases Volume Up on the volume target. Returns false
+    /// if the device is closed.
+    #[napi]
+    pub fn volume_up(&self) -> bool {
+        self.device().map(|d| d.volume_up()).is_some()
+    }
+
+    /// Presses and releases Volume Down on the volume target. Returns
+    /// false if the device is closed.
+    #[napi]
+    pub fn volume_down(&self) -> bool {
+        self.device().map(|d| d.volume_down()).is_some()
+    }
+
+    /// Presses and releases Mute (a toggle) on the volume target. Returns
+    /// false if the device is closed.
+    #[napi]
+    pub fn mute(&self) -> bool {
+        self.device().map(|d| d.mute()).is_some()
+    }
+
     #[napi(getter)]
     pub fn active(&self) -> bool {
         self.device().is_some_and(|d| d.is_active())
+    }
+
+    /// Whether an audio system (logical address 5) has been seen on the
+    /// bus since the HDMI link came up. False when closed.
+    #[napi(getter)]
+    pub fn audio_system_present(&self) -> bool {
+        self.device().is_some_and(|d| d.audio_system_present())
     }
 
     /// The OSD name the device uses (after truncation and defaulting).

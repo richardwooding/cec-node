@@ -5,7 +5,21 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { afterEach, describe, test } from 'node:test'
 
-import { BROADCAST, cec, frame, nativePath, Op, PLAYBACK, Recorder, sleep, testBinding, TV, waitFor } from '../helpers.mts'
+import {
+  AUDIO_SYSTEM,
+  BROADCAST,
+  cec,
+  frame,
+  nativePath,
+  Op,
+  PLAYBACK,
+  Recorder,
+  sleep,
+  testBinding,
+  TV,
+  type VolumeTarget,
+  waitFor,
+} from '../helpers.mts'
 
 const { CecDevice, CecError, KEY_CODES, KEY_NAMES, keyName } = cec
 type Device = import('../helpers.mts').CecDevice
@@ -15,8 +29,16 @@ afterEach(async () => {
   await Promise.all(open.splice(0).map((d) => d.close()))
 })
 
-/** A mock bus and a device opened on it. */
-async function setup(options: { osdName?: string; wakeTV?: boolean; connect?: boolean } = {}) {
+const GIVE_AUDIO_STATUS = frame(PLAYBACK, AUDIO_SYSTEM, Op.GiveSystemAudioModeStatus)
+
+/**
+ * A mock bus and a device opened on it. Once connected, the device asks
+ * the audio system for its status; `setup` waits for that and (without
+ * `wakeTV`, whose frames come first) clears it.
+ */
+async function setup(
+  options: { osdName?: string; wakeTV?: boolean; volumeTarget?: VolumeTarget; connect?: boolean } = {},
+) {
   const bus = new testBinding.MockBus()
   const device = await CecDevice.open({ path: bus.path, ...options })
   open.push(device)
@@ -24,6 +46,8 @@ async function setup(options: { osdName?: string; wakeTV?: boolean; connect?: bo
   if (options.connect !== false) {
     bus.setState(0x1000, PLAYBACK)
     await rec.waitFor('connected')
+    await waitFor(() => bus.transmitted().some((f) => f[1] === Op.GiveSystemAudioModeStatus), 2000, 'audio status query')
+    if (!options.wakeTV) bus.clearTransmitted()
   }
   return { bus, device, rec }
 }
@@ -230,13 +254,118 @@ describe('commands', () => {
 
   test('wakeTV: One Touch Play on connect', async () => {
     const { bus, device, rec } = await setup({ wakeTV: true })
-    assert.deepEqual(await transmitted(bus, 2), [
+    assert.deepEqual(await transmitted(bus, 3), [
       frame(PLAYBACK, TV, Op.ImageViewOn),
       frame(PLAYBACK, BROADCAST, Op.ActiveSource, 0x10, 0x00),
+      GIVE_AUDIO_STATUS,
     ])
     await rec.waitFor('activeSource')
     assert.deepEqual(rec.names(), ['connected', 'activeSource'])
     assert.equal(device.active, true)
+  })
+})
+
+describe('volume', () => {
+  /** The pressed/released pair a volume method sends. */
+  const keyFrames = (to: number, key: number) => [
+    frame(PLAYBACK, to, Op.UserControlPressed, key),
+    frame(PLAYBACK, to, Op.UserControlReleased),
+  ]
+
+  test('exact frames for each method, to the TV with no audio system', async () => {
+    const { bus, device, rec } = await setup()
+    rec.clear()
+    assert.equal(device.audioSystemPresent, false)
+    device.volumeUp()
+    device.volumeDown()
+    device.mute()
+    assert.deepEqual(await transmitted(bus, 6), [
+      ...keyFrames(TV, KEY_CODES.VolumeUp),
+      ...keyFrames(TV, KEY_CODES.VolumeDown),
+      ...keyFrames(TV, KEY_CODES.Mute),
+    ])
+    assert.deepEqual(bus.transmitted()[0], [0x40, 0x44, 0x41])
+    assert.deepEqual(bus.transmitted()[1], [0x40, 0x45])
+    await sync(bus)
+    assert.deepEqual(rec.names(), [], 'volume keys produced events')
+  })
+
+  test('auto: to the audio system once a message from address 5 arrives', async () => {
+    for (const msg of [
+      frame(AUDIO_SYSTEM, PLAYBACK, Op.SystemAudioModeStatus, 0x01),
+      frame(AUDIO_SYSTEM, BROADCAST, Op.ReportPhysicalAddr, 0x20, 0x00, 0x05),
+      frame(AUDIO_SYSTEM, BROADCAST, Op.SetSystemAudioMode, 0x01),
+      frame(AUDIO_SYSTEM, BROADCAST, Op.ActiveSource, 0x20, 0x00),
+    ]) {
+      const { bus, device } = await setup()
+      bus.deliver(msg)
+      await sync(bus)
+      assert.equal(device.audioSystemPresent, true, `after ${msg}`)
+      device.mute()
+      assert.deepEqual(await transmitted(bus, 2), keyFrames(AUDIO_SYSTEM, KEY_CODES.Mute), `after ${msg}`)
+    }
+  })
+
+  test('asks the audio system for its status on each connect', async () => {
+    const { bus, rec } = await setup({ connect: false })
+    bus.setState(0x1000, PLAYBACK)
+    await rec.waitFor('connected')
+    assert.deepEqual(await transmitted(bus, 1), [GIVE_AUDIO_STATUS])
+    bus.clearTransmitted()
+    bus.setState(0xffff, 15)
+    await rec.waitFor('disconnected')
+    bus.setState(0x1000, PLAYBACK)
+    await rec.waitCount(3)
+    assert.deepEqual(await transmitted(bus, 1), [GIVE_AUDIO_STATUS])
+  })
+
+  test('disconnect forgets the audio system', async () => {
+    const { bus, device, rec } = await setup()
+    bus.deliver(frame(AUDIO_SYSTEM, PLAYBACK, Op.SystemAudioModeStatus, 0x01))
+    await sync(bus)
+    assert.equal(device.audioSystemPresent, true)
+    rec.clear()
+    bus.setState(0xffff, 15)
+    await rec.waitFor('disconnected')
+    assert.equal(device.audioSystemPresent, false)
+    bus.setState(0x1000, PLAYBACK)
+    await rec.waitFor('connected')
+    await sync(bus)
+    device.volumeUp()
+    assert.deepEqual(await transmitted(bus, 2), keyFrames(TV, KEY_CODES.VolumeUp))
+  })
+
+  test("volumeTarget 'tv' ignores an audio system", async () => {
+    const { bus, device } = await setup({ volumeTarget: 'tv' })
+    bus.deliver(frame(AUDIO_SYSTEM, PLAYBACK, Op.SystemAudioModeStatus, 0x01))
+    await sync(bus)
+    assert.equal(device.audioSystemPresent, true)
+    device.volumeUp()
+    assert.deepEqual(await transmitted(bus, 2), keyFrames(TV, KEY_CODES.VolumeUp))
+  })
+
+  test("volumeTarget 'audioSystem' sends to address 5 without having seen one", async () => {
+    const { bus, device } = await setup({ volumeTarget: 'audioSystem' })
+    assert.equal(device.audioSystemPresent, false)
+    device.volumeDown()
+    assert.deepEqual(await transmitted(bus, 2), keyFrames(AUDIO_SYSTEM, KEY_CODES.VolumeDown))
+  })
+
+  test('an unknown volumeTarget rejects with a TypeError', async () => {
+    const bus = new testBinding.MockBus()
+    await assert.rejects(
+      CecDevice.open({ path: bus.path, volumeTarget: 'soundbar' as VolumeTarget }),
+      { name: 'TypeError', message: /volumeTarget/ },
+    )
+  })
+
+  test('closed: throws ERR_CEC_CLOSED; audioSystemPresent is false', async () => {
+    const { device } = await setup()
+    await device.close()
+    assert.throws(() => device.volumeUp(), { code: 'ERR_CEC_CLOSED' })
+    assert.throws(() => device.volumeDown(), { code: 'ERR_CEC_CLOSED' })
+    assert.throws(() => device.mute(), { code: 'ERR_CEC_CLOSED' })
+    assert.equal(device.audioSystemPresent, false)
   })
 })
 

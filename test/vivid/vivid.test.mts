@@ -12,7 +12,19 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 
-import { BROADCAST, cec, type CecDevice, frame, Op, PLAYBACK, Recorder, testBinding, TV, type VividTv } from '../helpers.mts'
+import {
+  AUDIO_SYSTEM,
+  BROADCAST,
+  cec,
+  type CecDevice,
+  frame,
+  Op,
+  PLAYBACK,
+  Recorder,
+  testBinding,
+  TV,
+  type VividTv,
+} from '../helpers.mts'
 
 const { CecDevice: Device, KEY_CODES } = cec
 
@@ -48,14 +60,19 @@ class Tv {
     this.tv = tv
   }
 
-  static async open(): Promise<Tv> {
+  /** With `audioSystem`, the TV adapter also claims logical address 5 as an audio system. */
+  static async open(audioSystem = false): Promise<Tv> {
     const open = testBinding.VividTv?.open
     if (!open) throw new Error('test binding has no VividTv (not built on Linux?)')
-    return new Tv(await open(tvPath!))
+    return new Tv(await open(tvPath!, audioSystem))
   }
 
   async send(op: number, to: number, ...operands: number[]) {
-    const f = frame(TV, to, op, ...operands)
+    await this.sendFrom(TV, op, to, ...operands)
+  }
+
+  async sendFrom(from: number, op: number, to: number, ...operands: number[]) {
+    const f = frame(from, to, op, ...operands)
     assert.ok(await this.tv.transmit(f), `TV: ${hex(f)} was not acked`)
   }
 
@@ -214,6 +231,44 @@ describe('vivid', { skip, concurrency: false }, () => {
     assert.deepEqual(await tv.expect(PLAYBACK, BROADCAST, Op.ActiveSource), [0x10, 0x00])
     await rec.waitFor('activeSource', TIMEOUT)
     assert.deepEqual(rec.names(), ['connected', 'activeSource'])
+  })
+
+  /** Expects the pressed/released pair a volume method sends. */
+  async function expectVolumeKey(tv: Tv, to: number, key: number) {
+    assert.deepEqual(await tv.expect(PLAYBACK, to, Op.UserControlPressed), [key])
+    assert.deepEqual(await tv.expect(PLAYBACK, to, Op.UserControlReleased), [])
+  }
+
+  test('volume keys reach the TV when there is no audio system', async () => {
+    const { tv, device, rec } = await start()
+    rec.clear()
+    assert.equal(device.audioSystemPresent, false)
+    device.volumeUp()
+    await expectVolumeKey(tv, TV, KEY_CODES.VolumeUp)
+    device.volumeDown()
+    await expectVolumeKey(tv, TV, KEY_CODES.VolumeDown)
+    device.mute()
+    await expectVolumeKey(tv, TV, KEY_CODES.Mute)
+    // The kernel echoes our own frames; they must not become key events.
+    await tv.sync()
+    assert.deepEqual(rec.names(), [], 'volume keys produced events')
+  })
+
+  test('volume keys reach an audio system that answers on connect', async () => {
+    // The TV adapter also claims address 5 as an audio system.
+    const tv = await Tv.open(true)
+    cleanup.push(() => tv.close())
+    const device = await Device.open({ path: playbackPath!, osdName: ADAPTER_OSD_NAME })
+    cleanup.push(() => device.close())
+    await new Recorder(device).waitFor('connected', TIMEOUT)
+    await tv.expect(PLAYBACK, AUDIO_SYSTEM, Op.GiveSystemAudioModeStatus)
+    await tv.sendFrom(AUDIO_SYSTEM, Op.SystemAudioModeStatus, PLAYBACK, 0x01)
+    await tv.sync()
+    assert.equal(device.audioSystemPresent, true)
+    device.volumeUp()
+    await expectVolumeKey(tv, AUDIO_SYSTEM, KEY_CODES.VolumeUp)
+    device.mute()
+    await expectVolumeKey(tv, AUDIO_SYSTEM, KEY_CODES.Mute)
   })
 
   test('standby from the TV, directed and broadcast', async () => {

@@ -39,13 +39,17 @@ player needs:
 - **Active source:** `activeSource` / `inactiveSource` events when the TV
   switches to or away from your input; `device.active` is the current
   state.
+- **Volume:** `volumeUp()`, `volumeDown()` and `mute()` press and release
+  the volume keys on the audio system, or on the TV when there is none
+  (see [Volume](#volume)).
 - **Connection:** `connected` / `disconnected` as the HDMI link comes and
   goes (the TV is turned off and on, the cable is replugged).
 - Answers the TV's queries: OSD name (the name the TV shows for your
   device), power status and menu status, and feature-aborts the rest.
 
-It isn't a full libcec replacement: no recording devices, tuners, audio
-systems or bus scanning.
+It isn't a full libcec replacement: no recording devices, tuners or bus
+scanning, and audio-system support stops at the volume keys (no System
+Audio Control, no volume level or mute status).
 
 ## Example
 
@@ -98,10 +102,12 @@ TypeScript types are included.
 
 | Name | What it is |
 | --- | --- |
-| `CecDevice.open({ path?, osdName?, wakeTV? })` | Opens the adapter (default `/dev/cec0`) and starts the device. Resolves to a `CecDevice`; rejects with a `CecError`. |
+| `CecDevice.open({ path?, osdName?, wakeTV?, volumeTarget? })` | Opens the adapter (default `/dev/cec0`) and starts the device. Resolves to a `CecDevice`; rejects with a `CecError`. |
 | `device.on(event, listener)` | A typed `EventEmitter`. Events: `'key'` (`{ key, code, pressed }`), `'activeSource'`, `'inactiveSource'`, `'standby'`, `'connected'`, `'disconnected'`, `'error'` (`CecError`), `'close'`. |
 | `device.events()`, `for await (const ev of device)` | The same events as `{ type, ... }` objects; an `error` is thrown, `close` ends the loop. |
 | `device.oneTouchPlay()`, `device.standbyTV()` | Wake and switch the TV to this input (emits `activeSource`); put the TV to standby. |
+| `device.volumeUp()`, `device.volumeDown()`, `device.mute()` | Press and release a volume key on the audio system or the TV (see [Volume](#volume)). |
+| `device.audioSystemPresent` | Whether an audio system (logical address 5) has been seen on the bus. |
 | `device.active`, `device.connected` | Whether this device is the active source; whether a TV is connected and an address claimed. |
 | `device.physicalAddress`, `device.logicalAddress` | E.g. `'1.0.0.0'` and `4`, or `null` while not connected. |
 | `device.osdName`, `device.closed` | The name the TV shows; whether the device has stopped. |
@@ -112,6 +118,32 @@ TypeScript types are included.
 An `'error'` event means the adapter failed (for example a USB adapter was
 unplugged); the device stops and `'close'` follows. As with any
 EventEmitter, an `'error'` with no listener is thrown.
+
+## Volume
+
+`volumeUp()`, `volumeDown()` and `mute()` each send `<User Control
+Pressed>` with the key (Volume Up, Volume Down or Mute), then `<User
+Control Released>`, as a remote would. Mute is a toggle. Like
+`standbyTV()`, they don't wait for an answer.
+
+Where the keys go follows the CEC specification: to the audio system
+(logical address 5, an AV receiver or soundbar) if one is on the bus,
+otherwise to the TV (address 0), which usually passes them on to an ARC
+soundbar itself. The device learns of an audio system from any message
+the audio system sends, and asks once each time it connects (`<Give
+System Audio Mode Status>` to address 5). `device.audioSystemPresent`
+says whether it has seen one; losing the HDMI link forgets it. The
+`volumeTarget` option overrides the choice: `'auto'` (the default),
+`'tv'` or `'audioSystem'`.
+
+```js
+const device = await CecDevice.open({ volumeTarget: 'tv' })
+device.volumeUp()
+```
+
+Caveat: this follows the CEC specification but hasn't been tried against
+a real TV or soundbar yet, and TVs and soundbars differ in what they
+accept. If the keys do nothing, try the other target.
 
 The package ships CommonJS and an ES module entry point; the ES module
 re-exports the CommonJS build, so mixing `import` and `require` in one app
@@ -177,8 +209,9 @@ as it would on a Raspberry Pi. The tests cover the address claim and
 `connected`, the TV's queries (OSD name, power status, menu status,
 physical address), remote keys, One Touch Play and `wakeTV`, `standbyTV()`
 (without a `standby` event of its own), standby from the TV, Set Stream
-Path / Routing Change / Active Source, the async iterator, `close()`
-releasing the adapter, and hotplug.
+Path / Routing Change / Active Source, the volume keys (to the TV, and to
+an audio system the emulator claims as a second logical address), the
+async iterator, `close()` releasing the adapter, and hotplug.
 
 They are skipped unless these are set:
 

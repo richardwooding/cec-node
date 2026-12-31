@@ -34,7 +34,7 @@ export interface TestBinding {
   MockBus: new () => MockBus
   /** Every named key, in code order, from cec-playback's `Key::ALL`. */
   keyNames(): { name: string; code: number }[]
-  VividTv?: { open(path: string): Promise<VividTv> }
+  VividTv?: { open(path: string, audioSystem?: boolean): Promise<VividTv> }
   vividSetControl?: (video: string, id: number, value: number) => void
 }
 
@@ -42,12 +42,16 @@ export const testBinding = createRequire(import.meta.url)(nativePath) as TestBin
 
 export const cec = await import('../dist/index.mjs')
 export type CecDevice = import('../dist/index.mjs').CecDevice
+export type VolumeTarget = import('../dist/index.mjs').VolumeTarget
 
 // Opcodes and addresses used in the tests.
 export const Op = {
   FeatureAbort: 0x00,
   ImageViewOn: 0x04,
   Standby: 0x36,
+  SetSystemAudioMode: 0x72,
+  GiveSystemAudioModeStatus: 0x7d,
+  SystemAudioModeStatus: 0x7e,
   UserControlPressed: 0x44,
   UserControlReleased: 0x45,
   GiveOsdName: 0x46,
@@ -66,6 +70,7 @@ export const Op = {
 
 export const TV = 0
 export const PLAYBACK = 4
+export const AUDIO_SYSTEM = 5
 export const BROADCAST = 15
 
 export function frame(from: number, to: number, op: number, ...operands: number[]): number[] {
