@@ -25,7 +25,7 @@ break the API).
 
 ### Changed
 
-- Requires cec-playback 0.1.3, which provides the volume support.
+- Requires cec-playback 0.2.0, which provides the volume support.
 
 ## [0.1.2]
 
