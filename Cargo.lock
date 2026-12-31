@@ -10,9 +10,9 @@ checksum = "3b5a669bcc736fea33ebf6dd91582933f8a3a409fec6b08e0a36d401736a86a6"
 
 [[package]]
 name = "cec-playback"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4deda664ab45f8fe60db6f11243c63466c7ea91b1672dad41b086ed4d037171"
+checksum = "67274dbe9d3228b8fa506dd428d6b1a0644240df694f9c10b58838318e7a119a"
 dependencies = [
  "libc",
  "log",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "cec-playback-node"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cec-playback",
  "libc",

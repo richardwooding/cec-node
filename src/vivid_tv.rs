@@ -1,8 +1,8 @@
 //! A minimal TV for the vivid integration tests (feature `test-helpers`,
 //! Linux only; never in published binaries), driven with raw ioctls on the
 //! vivid HDMI input's CEC adapter. Ported from cec-rs's
-//! `src/vivid_tests.rs`; that crate keeps the kernel ABI private, so the
-//! structs and ioctl numbers are copied here.
+//! `src/vivid_tests.rs`; the kernel structs, constants and ioctl numbers
+//! come from cec-rs's `abi` module, which `test-helpers` enables.
 //!
 //! The fd is blocking: `CEC_ADAP_S_LOG_ADDRS` returns once the address is
 //! claimed and `CEC_TRANSMIT` once the frame was acked (or not). Those, and
@@ -11,103 +11,19 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::mem::size_of;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cec_playback::abi::{
+    CecEvent, CecLogAddrs, CecMsg, V4l2Control, CEC_ADAP_S_LOG_ADDRS, CEC_DQEVENT,
+    CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_TV, CEC_MAX_MSG_SIZE, CEC_MODE_FOLLOWER,
+    CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_TV, CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_TV,
+    CEC_RECEIVE, CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK, CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
+};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
-
-/// `struct cec_msg`
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CecMsg {
-    tx_ts: u64,
-    rx_ts: u64,
-    len: u32,
-    timeout: u32,
-    sequence: u32,
-    flags: u32,
-    msg: [u8; 16],
-    reply: u8,
-    rx_status: u8,
-    tx_status: u8,
-    tx_arb_lost_cnt: u8,
-    tx_nack_cnt: u8,
-    tx_low_drive_cnt: u8,
-    tx_error_cnt: u8,
-}
-
-/// `struct cec_log_addrs`
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CecLogAddrs {
-    log_addr: [u8; 4],
-    log_addr_mask: u16,
-    cec_version: u8,
-    num_log_addrs: u8,
-    vendor_id: u32,
-    flags: u32,
-    osd_name: [u8; 15],
-    primary_device_type: [u8; 4],
-    log_addr_type: [u8; 4],
-    all_device_types: [u8; 4],
-    features: [[u8; 12]; 4],
-}
-
-/// `struct cec_event`, with the payload union as `raw`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CecEvent {
-    ts: u64,
-    event: u32,
-    flags: u32,
-    raw: [u32; 16],
-}
-
-/// `struct v4l2_control`
-#[repr(C)]
-struct V4l2Control {
-    id: u32,
-    value: i32,
-}
-
-const _: () = assert!(size_of::<CecMsg>() == 56);
-const _: () = assert!(size_of::<CecLogAddrs>() == 92);
-const _: () = assert!(size_of::<CecEvent>() == 80);
-
-const CEC_MODE_INITIATOR: u32 = 0x1;
-const CEC_MODE_FOLLOWER: u32 = 0x1 << 4;
-const CEC_LOG_ADDR_TYPE_TV: u8 = 0;
-const CEC_OP_PRIM_DEVTYPE_TV: u8 = 0;
-const CEC_OP_ALL_DEVTYPE_TV: u8 = 0x80;
-const CEC_OP_CEC_VERSION_1_4: u8 = 5;
-const CEC_VENDOR_ID_NONE: u32 = 0xffff_ffff;
-const CEC_LOG_ADDR_INVALID: u8 = 0xff;
-const CEC_TX_STATUS_OK: u8 = 1 << 0;
-
-// asm-generic ioctl encoding (x86, arm and arm64: every target we build).
-const fn ioc(dir: u32, ty: u8, nr: u32, size: usize) -> u32 {
-    (dir << 30) | ((size as u32) << 16) | ((ty as u32) << 8) | nr
-}
-const W: u32 = 1;
-const R: u32 = 2;
-const CEC_ADAP_S_LOG_ADDRS: u32 = ioc(R | W, b'a', 4, size_of::<CecLogAddrs>());
-const CEC_TRANSMIT: u32 = ioc(R | W, b'a', 5, size_of::<CecMsg>());
-const CEC_RECEIVE: u32 = ioc(R | W, b'a', 6, size_of::<CecMsg>());
-const CEC_DQEVENT: u32 = ioc(R | W, b'a', 7, size_of::<CecEvent>());
-const CEC_S_MODE: u32 = ioc(W, b'a', 9, size_of::<u32>());
-const VIDIOC_S_CTRL: u32 = ioc(R | W, b'V', 28, size_of::<V4l2Control>());
-
-// The values cec-rs checks.
-const _: () = assert!(CEC_ADAP_S_LOG_ADDRS == 0xc05c_6104);
-const _: () = assert!(CEC_TRANSMIT == 0xc038_6105);
-const _: () = assert!(CEC_RECEIVE == 0xc038_6106);
-const _: () = assert!(CEC_DQEVENT == 0xc050_6107);
-const _: () = assert!(CEC_S_MODE == 0x4004_6109);
-const _: () = assert!(VIDIOC_S_CTRL == 0xc008_561c);
 
 /// # Safety
 /// `req` must be an ioctl that reads and/or writes exactly one `T`.
@@ -184,7 +100,7 @@ impl Task for TransmitTask {
     type JsValue = bool;
 
     fn compute(&mut self) -> Result<bool> {
-        if self.1.is_empty() || self.1.len() > 16 {
+        if self.1.is_empty() || self.1.len() > CEC_MAX_MSG_SIZE {
             return Err(Error::from_reason("vivid TV: a frame is 1-16 bytes"));
         }
         let mut cm = CecMsg::default();
@@ -239,7 +155,7 @@ impl Task for RecvTask {
                 let mut cm = CecMsg::default();
                 // SAFETY: CEC_RECEIVE reads and writes a struct cec_msg.
                 unsafe { ioctl(fd, CEC_RECEIVE, &mut cm) }.map_err(|e| err("receive", e))?;
-                let len = (cm.len as usize).min(16);
+                let len = (cm.len as usize).min(CEC_MAX_MSG_SIZE);
                 if len > 0 {
                     return Ok(Some(cm.msg[..len].to_vec()));
                 }

@@ -16,7 +16,9 @@
 # Optional: CONTAINER_ENGINE (podman), IMAGE (rust:1), PLATFORM (linux/arm64
 # on arm64 hosts, linux/amd64 otherwise), NODE_MAJOR (24), CEC_TEST_CTRL
 # (the is_connected_to control id, if not vivid's first HDMI input),
-# SKIP_TS_BUILD=1 to use dist/ as it is. Named volumes cec-node-cargo-registry,
+# SKIP_TS_BUILD=1 to use dist/ as it is, CONTAINER_ARGS (extra options for
+# the engine, word-split, e.g. "-v $PWD/../cec-rs:/cec-rs" to build against
+# a local cec-playback through a [patch.crates-io] path). Named volumes cec-node-cargo-registry,
 # cec-node-target and cec-node-nodejs keep downloads and builds between runs.
 set -euo pipefail
 
@@ -50,6 +52,10 @@ if [[ -n "${CEC_TEST_VIDEO:-}" ]]; then
 fi
 if [[ -n "${CEC_TEST_CTRL:-}" ]]; then
   args+=(-e CEC_TEST_CTRL)
+fi
+if [[ -n "${CONTAINER_ARGS:-}" ]]; then
+  # shellcheck disable=SC2206
+  args+=(${CONTAINER_ARGS})
 fi
 
 # shellcheck disable=SC2016

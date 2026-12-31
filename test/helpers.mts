@@ -32,6 +32,8 @@ export interface VividTv {
 
 export interface TestBinding {
   MockBus: new () => MockBus
+  /** Every named key, in code order, from cec-playback's `Key::ALL`. */
+  keyNames(): { name: string; code: number }[]
   VividTv?: { open(path: string): Promise<VividTv> }
   vividSetControl?: (video: string, id: number, value: number) => void
 }

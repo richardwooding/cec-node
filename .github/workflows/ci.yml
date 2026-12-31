@@ -56,6 +56,8 @@ jobs:
       # The test binding adds a mock transport (and, on Linux, a vivid TV)
       # for the tests; it is never published.
       - run: npm run build:native:test
+      - name: lib/keys.ts matches the crate's key table
+        run: node scripts/gen-keys.mjs --check
       - run: npm test
       - name: Release build loads and runs
         run: |

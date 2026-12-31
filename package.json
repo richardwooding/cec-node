@@ -1,6 +1,6 @@
 {
   "name": "cec-playback",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A small HDMI-CEC playback device for Linux on the kernel CEC framework (/dev/cecN): remote keys, One Touch Play, standby. No libcec.",
   "keywords": [
     "cec",
@@ -63,6 +63,7 @@
     "build:native:debug": "napi build --platform --output-dir native --js index.js --dts index.d.ts",
     "build:native:test": "napi build --platform --features test-helpers --output-dir build/test --no-js --dts index.d.ts",
     "build:ts": "node scripts/clean-dist.mjs && tsc -p tsconfig.build.json && node scripts/write-esm.mjs",
+    "gen:keys": "node scripts/gen-keys.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "cargo fmt --check && cargo clippy --all-targets --features test-helpers -- -D warnings",
     "test": "node --test --test-concurrency=1 test/unit/*.test.mts",
