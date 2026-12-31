@@ -58,7 +58,7 @@ jobs:
         run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.flags }} --output-dir native --js index.js --dts index.d.ts
       - name: The generated loader matches the committed one
         run: git diff --exit-code native/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.target }}
           path: native/*.node
@@ -88,7 +88,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:ts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: bindings-${{ matrix.target }}
           path: native
@@ -126,7 +126,7 @@ jobs:
           test "${GITHUB_REF_NAME#v}" = "$pkg" || { echo "tag $GITHUB_REF_NAME != package.json $pkg"; exit 1; }
           test "$pkg" = "$crate" || { echo "package.json $pkg != Cargo.toml $crate"; exit 1; }
       - run: npm run build:ts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: bindings-*
           path: native
