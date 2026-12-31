@@ -14,15 +14,37 @@ export declare class NativeDevice {
   constructor()
   /**
    * Opens the adapter at `path` with OSD name `osd_name` and starts the
-   * device thread. Returns why it could not be opened (structured, so
-   * JS gets the errno) instead of throwing; `null` on success.
+   * device thread. The volume target is `auto`, `tv` or `audioSystem`
+   * (anything else throws). Returns why the adapter could not be opened
+   * (structured, so JS gets the errno) instead of throwing; `null` on
+   * success.
    */
-  open(path: string, osdName: string, wakeTv: boolean, onEvent: (event: NativeEvent) => void): NativeError | null
+  open(path: string, osdName: string, wakeTv: boolean, volumeTarget: 'auto' | 'tv' | 'audioSystem', onEvent: (event: NativeEvent) => void): NativeError | null
   /** One Touch Play. Returns false if the device is closed. */
   oneTouchPlay(): boolean
   /** Asks the TV to go to standby. Returns false if the device is closed. */
   standbyTv(): boolean
+  /**
+   * Presses and releases Volume Up on the volume target. Returns false
+   * if the device is closed.
+   */
+  volumeUp(): boolean
+  /**
+   * Presses and releases Volume Down on the volume target. Returns
+   * false if the device is closed.
+   */
+  volumeDown(): boolean
+  /**
+   * Presses and releases Mute (a toggle) on the volume target. Returns
+   * false if the device is closed.
+   */
+  mute(): boolean
   get active(): boolean
+  /**
+   * Whether an audio system (logical address 5) has been seen on the
+   * bus since the HDMI link came up. False when closed.
+   */
+  get audioSystemPresent(): boolean
   /** The OSD name the device uses (after truncation and defaulting). */
   get osdName(): string
   state(): NativeState
