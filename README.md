@@ -159,12 +159,19 @@ which only the test binding (`build/test/`) is built with; the tests point
 the napi-rs loader at it with `NAPI_RS_NATIVE_LIBRARY_PATH`. Published
 binaries don't contain it. They run on macOS too.
 
+`lib/keys.ts` (`KEY_CODES`, `KEY_NAMES`) is generated from the Rust
+crate's key table (`Key::ALL`), which the test binding exports as
+`keyNames()`: after a cec-playback upgrade, run
+`npm run build:native:test && npm run gen:keys`. CI fails if the
+committed file differs (`node scripts/gen-keys.mjs --check`).
+
 ## Testing against vivid
 
 The kernel's `vivid` test driver emulates HDMI inputs and outputs with
 working CEC adapters, wired together like a TV and a player on one HDMI
 cable. `test/vivid/` uses that: a small TV emulator (`VividTv` in the test
-binding, raw ioctls, ported from the Rust crate's tests) claims the TV
+binding, raw ioctls with the kernel ABI from cec-playback's `abi`
+feature, ported from the Rust crate's tests) claims the TV
 address on vivid's HDMI input, and `CecDevice` runs on the output, exactly
 as it would on a Raspberry Pi. The tests cover the address claim and
 `connected`, the TV's queries (OSD name, power status, menu status,
@@ -205,6 +212,10 @@ container):
 CEC_TEST_TV=/dev/cec0 CEC_TEST_PLAYBACK=/dev/cec1 \
 CEC_TEST_VIDEO=/dev/video0 CEC_TEST_CONNECT=2 scripts/test-vivid.sh
 ```
+
+`CONTAINER_ARGS` adds options to the container engine, e.g.
+`CONTAINER_ARGS="-v $PWD/../cec-rs:/cec-rs"` to test against a local
+cec-playback checkout through a `[patch.crates-io]` path of `../cec-rs`.
 
 The hotplug tests unplug and replug the pair and leave it connected. CI
 runs the same tests on `ubuntu-latest` (the `vivid` workflow).

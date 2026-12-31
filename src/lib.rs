@@ -18,7 +18,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cec_playback::{
     Device, Error as CecError, Event, EventSink, LogicalAddr, Options, PhysAddr, State, StopToken,
-    Transport,
 };
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -31,6 +30,34 @@ use transport::AnyTransport;
 mod mock;
 #[cfg(all(feature = "test-helpers", target_os = "linux"))]
 mod vivid_tv;
+
+/// A named remote-control key.
+#[cfg(feature = "test-helpers")]
+#[napi(object)]
+pub struct NativeKey {
+    /// The name from the CEC specification (`Key::name`), e.g. `RootMenu`.
+    pub name: String,
+    /// The UI command code.
+    pub code: u32,
+}
+
+/// Every named key, in code order, from cec-playback's `Key::ALL`.
+/// `scripts/gen-keys.mjs` generates `lib/keys.ts` from it, so the
+/// TypeScript table cannot drift from the crate's. Test builds only: the
+/// published package uses the generated table.
+#[cfg(feature = "test-helpers")]
+#[napi]
+pub fn key_names() -> Vec<NativeKey> {
+    cec_playback::Key::ALL
+        .iter()
+        .filter_map(|k| {
+            Some(NativeKey {
+                name: k.name()?.to_owned(),
+                code: u32::from(k.code()),
+            })
+        })
+        .collect()
+}
 
 /// An event, or an end-of-run notice, from the device thread.
 #[napi(object)]
@@ -259,7 +286,7 @@ impl NativeDevice {
     #[napi]
     pub fn state(&self) -> NativeState {
         let s = match self.device() {
-            Some(d) => d.transport().state(),
+            Some(d) => d.state(),
             None => State::DISCONNECTED,
         };
         NativeState {

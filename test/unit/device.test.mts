@@ -192,20 +192,13 @@ describe('keys', () => {
     assert.deepEqual(rec.events[0]?.arg, { key: null, code: 0xee, pressed: true })
   })
 
-  test('the native key names match KEY_CODES for every code', async () => {
-    const { bus, rec } = await setup()
-    rec.clear()
-    for (let code = 0; code < 256; code++) {
-      bus.deliver(frame(TV, PLAYBACK, Op.UserControlPressed, code))
-      bus.deliver(frame(TV, PLAYBACK, Op.UserControlReleased))
-    }
-    await rec.waitCount(512, 10_000)
-    const presses = rec.events.filter((e) => (e.arg as { pressed: boolean }).pressed)
-    assert.equal(presses.length, 256)
-    for (const e of presses) {
-      const { key, code } = e.arg as { key: string | null; code: number }
-      assert.equal(key, KEY_NAMES.get(code) ?? null, `code 0x${code.toString(16)}`)
-    }
+  test('KEY_CODES is the native key table (lib/keys.ts is generated from it)', () => {
+    // Sorted by code: object keys that look like integers ('0'-'9')
+    // enumerate first.
+    const ours = Object.entries(KEY_CODES)
+      .map(([name, code]) => ({ name, code }))
+      .sort((a, b) => a.code - b.code)
+    assert.deepEqual(ours, testBinding.keyNames())
   })
 })
 

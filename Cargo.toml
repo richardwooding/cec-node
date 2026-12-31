@@ -1,6 +1,6 @@
 [package]
 name = "cec-playback-node"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Node.js bindings (napi-rs) for the cec-playback crate"
 license = "MIT"
@@ -14,10 +14,11 @@ crate-type = ["cdylib"]
 default = []
 # Test-only exports (a mock transport and a vivid TV emulator), built into a
 # separate binary for the test suite. Never enabled in published builds.
-test-helpers = ["dep:libc"]
+# cec-playback's `abi` feature gives the vivid TV the kernel ABI.
+test-helpers = ["dep:libc", "cec-playback/abi"]
 
 [dependencies]
-cec-playback = "0.1.1"
+cec-playback = "0.1.2"
 napi = "3.18.0"
 napi-derive = "3.9.0"
 libc = { version = "0.2", optional = true }
