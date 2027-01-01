@@ -26,7 +26,7 @@ import {
   type VividTv,
 } from '../helpers.mts'
 
-const { CecDevice: Device, KEY_CODES } = cec
+const { CecDevice: Device, KEY_CODES, readPhysAddr } = cec
 
 const env = process.env
 const tvPath = env.CEC_TEST_TV
@@ -332,11 +332,26 @@ describe('vivid', { skip, concurrency: false }, () => {
     await rec.waitFor('disconnected', TIMEOUT)
     assert.equal(device.connected, false)
     assert.equal(device.physicalAddress, null)
+    assert.equal(await readPhysAddr(playbackPath!), null, 'readPhysAddr while unplugged')
     setConnected(hotplug!.connect)
     await rec.waitFor('connected', TIMEOUT)
     assert.deepEqual(rec.names(), ['disconnected', 'connected'])
     assert.equal(device.physicalAddress, '1.0.0.0')
     assert.equal(device.logicalAddress, PLAYBACK)
+    assert.equal(await readPhysAddr(playbackPath!), '1.0.0.0')
+  })
+
+  // The unplugged case is in the hotplug test, which waits for the link to
+  // settle after replugging.
+  test('readPhysAddr reads both sides without claiming anything', async () => {
+    const tv = await Tv.open()
+    cleanup.push(() => tv.close())
+    // Earlier tests leave the playback adapter with an address claimed.
+    testBinding.vividClearLogAddrs!(playbackPath!)
+    assert.equal(testBinding.vividLogAddrMask!(playbackPath!), 0)
+    assert.equal(await readPhysAddr(tvPath!), '0.0.0.0')
+    assert.equal(await readPhysAddr(playbackPath!), '1.0.0.0')
+    assert.equal(testBinding.vividLogAddrMask!(playbackPath!), 0, 'readPhysAddr claimed a logical address')
   })
 
   test('open while unplugged, connected once plugged in', { skip: skipHotplug }, async () => {

@@ -21,7 +21,7 @@ import {
   waitFor,
 } from '../helpers.mts'
 
-const { CecDevice, CecError, KEY_CODES, KEY_NAMES, keyName } = cec
+const { CecDevice, CecError, KEY_CODES, KEY_NAMES, keyName, readPhysAddr } = cec
 type Device = import('../helpers.mts').CecDevice
 
 const open: Device[] = []
@@ -174,6 +174,40 @@ describe('open', () => {
     const { bus } = await setup()
     bus.deliver(frame(TV, PLAYBACK, 0x05))
     assert.deepEqual(await transmitted(bus, 1), [frame(PLAYBACK, TV, Op.FeatureAbort, 0x05, 0x00)])
+  })
+})
+
+describe('readPhysAddr', () => {
+  test('is exported from ESM and CJS', () => {
+    const cjs = createRequire(import.meta.url)('../../dist/index.js')
+    assert.equal(cjs.readPhysAddr, readPhysAddr)
+    assert.equal(typeof readPhysAddr, 'function')
+  })
+
+  test(`a missing node on ${process.platform}`, async () => {
+    const promise = readPhysAddr('/dev/cec-does-not-exist')
+    assert.ok(promise instanceof Promise)
+    const err = await promise.catch((e: unknown) => e)
+    assert.ok(err instanceof CecError)
+    if (process.platform === 'linux') {
+      assert.equal(err.code, 'ERR_CEC_IO')
+      assert.equal(err.errno, 2)
+      assert.equal(err.systemCode, 'ENOENT')
+      assert.equal(err.syscall, 'open')
+      assert.match(err.message, /^cec: open: /)
+    } else {
+      assert.equal(err.code, 'ERR_CEC_UNSUPPORTED')
+      assert.equal(err.message, 'cec: only supported on Linux')
+    }
+  })
+
+  test('a node that is not a CEC device', { skip: process.platform !== 'linux' && 'Linux only' }, async () => {
+    const err = await readPhysAddr('/dev/null').catch((e: unknown) => e)
+    assert.ok(err instanceof CecError)
+    assert.equal(err.code, 'ERR_CEC_IO')
+    assert.equal(err.systemCode, 'ENOTTY')
+    assert.equal(err.syscall, 'read physical address')
+    assert.match(err.message, /^cec: read physical address: /)
   })
 })
 

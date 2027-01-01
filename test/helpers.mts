@@ -36,6 +36,8 @@ export interface TestBinding {
   keyNames(): { name: string; code: number }[]
   VividTv?: { open(path: string, audioSystem?: boolean): Promise<VividTv> }
   vividSetControl?: (video: string, id: number, value: number) => void
+  vividClearLogAddrs?: (path: string) => void
+  vividLogAddrMask?: (path: string) => number
 }
 
 export const testBinding = createRequire(import.meta.url)(nativePath) as TestBinding

@@ -113,11 +113,37 @@ TypeScript types are included.
 | `device.osdName`, `device.closed` | The name the TV shows; whether the device has stopped. |
 | `device.close()` | Stops the device and closes the adapter. Resolves within about 250 ms, after `close` is emitted. |
 | `CecError` | `code` is `'ERR_CEC_UNSUPPORTED'`, `'ERR_CEC_IO'` (with `errno`, `systemCode` such as `'EACCES'`, and `syscall`), `'ERR_CEC_DEVICE'`, `'ERR_CEC_CLOSED'`, `'ERR_CEC_NATIVE_LOAD'` or `'ERR_CEC'`. |
+| `readPhysAddr(path)` | Resolves a device node's physical address (`'1.0.0.0'`, or `null` when no TV is on that port) without claiming anything (see [Which HDMI port?](#which-hdmi-port)). |
 | `KEY_CODES`, `KEY_NAMES`, `keyName(code)`, `KeyName` | The key names and codes (the names the Rust and Go libraries use). |
 
 An `'error'` event means the adapter failed (for example a USB adapter was
 unplugged); the device stops and `'close'` follows. As with any
 EventEmitter, an `'error'` with no listener is thrown.
+
+## Which HDMI port?
+
+A board can have more than one HDMI port, each with its own CEC device (a
+Raspberry Pi 4 has `/dev/cec0` and `/dev/cec1`). `readPhysAddr(path)`
+reads a device's physical address without claiming anything or sending on
+the bus; it resolves `null` (the address is `f.f.f.f`) when no TV is
+connected to that port, like `device.physicalAddress`:
+
+```js
+import { readdirSync } from 'node:fs'
+import { readPhysAddr } from 'cec-playback'
+
+for (const name of readdirSync('/dev').filter((n) => n.startsWith('cec'))) {
+  const addr = await readPhysAddr(`/dev/${name}`).catch(() => null)
+  if (addr) console.log(`the TV is on /dev/${name} at ${addr}`)
+}
+```
+
+It rejects with a `CecError` like `CecDevice.open()`: `ERR_CEC_IO` with
+`syscall: 'open'` and a `systemCode` such as `'ENOENT'` or `'EACCES'` if
+the node can't be opened, and `ERR_CEC_UNSUPPORTED` on macOS. The Go
+library's `ReadPhysAddr`, which this mirrors, was checked on a Raspberry
+Pi 4 with the TV on the second port; this package's version is tested
+against vivid.
 
 ## Volume
 

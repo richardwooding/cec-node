@@ -84,6 +84,16 @@ export interface NativeEvent {
   error?: NativeError
 }
 
+/** What [`read_phys_addr`] found: an address or a structured error. */
+export interface NativePhysAddr {
+  /**
+   * `a.b.c.d`; absent when no TV is connected to that port (`f.f.f.f`)
+   * or on error.
+   */
+  physicalAddress?: string
+  error?: NativeError
+}
+
 /** The adapter's addresses. */
 export interface NativeState {
   connected: boolean
@@ -92,3 +102,12 @@ export interface NativeState {
   /** 0–14; absent while no address is claimed. */
   logicalAddress?: number
 }
+
+/**
+ * Reads the physical address of the CEC device node at `path` without
+ * opening a device: cec-playback's `read_phys_addr`, which opens the node
+ * read-only, issues `CEC_ADAP_G_PHYS_ADDR` and closes it. Nothing is
+ * claimed or sent. Returns errors (structured, so JS gets the errno)
+ * instead of throwing.
+ */
+export declare function readPhysAddr(path: string): NativePhysAddr

@@ -17,11 +17,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cec_playback::abi::{
-    CecEvent, CecLogAddrs, CecMsg, V4l2Control, CEC_ADAP_S_LOG_ADDRS, CEC_DQEVENT,
-    CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_AUDIOSYSTEM, CEC_LOG_ADDR_TYPE_TV, CEC_MAX_MSG_SIZE,
-    CEC_MODE_FOLLOWER, CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM, CEC_OP_ALL_DEVTYPE_TV,
-    CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM, CEC_OP_PRIM_DEVTYPE_TV, CEC_RECEIVE,
-    CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK, CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
+    CecEvent, CecLogAddrs, CecMsg, V4l2Control, CEC_ADAP_G_LOG_ADDRS, CEC_ADAP_S_LOG_ADDRS,
+    CEC_DQEVENT, CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_AUDIOSYSTEM, CEC_LOG_ADDR_TYPE_TV,
+    CEC_MAX_MSG_SIZE, CEC_MODE_FOLLOWER, CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM,
+    CEC_OP_ALL_DEVTYPE_TV, CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM,
+    CEC_OP_PRIM_DEVTYPE_TV, CEC_RECEIVE, CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK,
+    CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -242,4 +243,34 @@ pub fn vivid_set_control(video: String, id: u32, value: i32) -> Result<()> {
     // SAFETY: VIDIOC_S_CTRL reads and writes a struct v4l2_control.
     unsafe { ioctl(f.as_raw_fd(), VIDIOC_S_CTRL, &mut c) }
         .map_err(|e| err(&format!("VIDIOC_S_CTRL {id:#x}={value}"), e))
+}
+
+/// Unconfigures a CEC adapter (no logical addresses), e.g. the playback
+/// side, which keeps what an earlier test claimed after its fd is closed.
+// Exported to JS only; the Rust test target never calls it.
+#[cfg_attr(test, allow(dead_code))]
+#[napi]
+pub fn vivid_clear_log_addrs(path: String) -> Result<()> {
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| err(&format!("open {path}"), e))?;
+    let mut none = CecLogAddrs::default();
+    // SAFETY: CEC_ADAP_S_LOG_ADDRS reads and writes a struct cec_log_addrs.
+    unsafe { ioctl(f.as_raw_fd(), CEC_ADAP_S_LOG_ADDRS, &mut none) }
+        .map_err(|e| err("clear addrs", e))
+}
+
+/// A CEC adapter's claimed logical addresses, as a bitmask.
+// Exported to JS only; the Rust test target never calls it.
+#[cfg_attr(test, allow(dead_code))]
+#[napi]
+pub fn vivid_log_addr_mask(path: String) -> Result<u32> {
+    let f = File::open(&path).map_err(|e| err(&format!("open {path}"), e))?;
+    let mut la = CecLogAddrs::default();
+    // SAFETY: CEC_ADAP_G_LOG_ADDRS writes a struct cec_log_addrs.
+    unsafe { ioctl(f.as_raw_fd(), CEC_ADAP_G_LOG_ADDRS, &mut la) }
+        .map_err(|e| err("get addrs", e))?;
+    Ok(u32::from(la.log_addr_mask))
 }

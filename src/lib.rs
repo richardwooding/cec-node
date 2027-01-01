@@ -3,7 +3,8 @@
 //!
 //! This is the native half of the npm package. It exposes one class,
 //! [`NativeDevice`], which the TypeScript wrapper (`lib/index.ts`) turns
-//! into the public `CecDevice` EventEmitter. Nothing here is public API.
+//! into the public `CecDevice` EventEmitter, and [`read_phys_addr`],
+//! behind the public `readPhysAddr`. Nothing here is public API.
 //!
 //! Threading: [`NativeDevice::open`] opens the adapter on the calling (JS)
 //! thread (an `open(2)` and a few non-blocking ioctls), then runs
@@ -165,6 +166,34 @@ pub struct NativeState {
     pub physical_address: Option<String>,
     /// 0–14; absent while no address is claimed.
     pub logical_address: Option<u32>,
+}
+
+/// What [`read_phys_addr`] found: an address or a structured error.
+#[napi(object)]
+pub struct NativePhysAddr {
+    /// `a.b.c.d`; absent when no TV is connected to that port (`f.f.f.f`)
+    /// or on error.
+    pub physical_address: Option<String>,
+    pub error: Option<NativeError>,
+}
+
+/// Reads the physical address of the CEC device node at `path` without
+/// opening a device: cec-playback's `read_phys_addr`, which opens the node
+/// read-only, issues `CEC_ADAP_G_PHYS_ADDR` and closes it. Nothing is
+/// claimed or sent. Returns errors (structured, so JS gets the errno)
+/// instead of throwing.
+#[napi]
+pub fn read_phys_addr(path: String) -> NativePhysAddr {
+    match cec_playback::read_phys_addr(&path) {
+        Ok(pa) => NativePhysAddr {
+            physical_address: (pa != PhysAddr::INVALID).then(|| pa.to_string()),
+            error: None,
+        },
+        Err(e) => NativePhysAddr {
+            physical_address: None,
+            error: Some(NativeError::from(&e)),
+        },
+    }
 }
 
 /// The JS `volumeTarget` option as the crate's [`VolumeTarget`].

@@ -447,6 +447,36 @@ export class CecDevice extends EventEmitter<CecDeviceEvents> {
   }
 }
 
+/**
+ * Reads the physical address of a CEC device node, e.g. `'1.0.0.0'`,
+ * without opening a {@link CecDevice}: nothing is claimed and nothing is
+ * sent on the bus. It resolves `null` when no TV is connected to that HDMI
+ * port (the address is `f.f.f.f`), as {@link CecDevice.physicalAddress}
+ * does, so on a board with several ports (a Raspberry Pi 4 has
+ * `/dev/cec0` and `/dev/cec1`) it tells which one the TV is on:
+ *
+ * ```ts
+ * import { readdirSync } from 'node:fs'
+ * import { readPhysAddr } from 'cec-playback'
+ *
+ * for (const name of readdirSync('/dev').filter((n) => n.startsWith('cec'))) {
+ *   const addr = await readPhysAddr(`/dev/${name}`).catch(() => null)
+ *   if (addr) console.log(`the TV is on /dev/${name} at ${addr}`)
+ * }
+ * ```
+ *
+ * Rejects with a {@link CecError}: `ERR_CEC_IO` if the node can't be
+ * opened (`syscall` `'open'`, `systemCode` `'ENOENT'`, `'EACCES'`…) or the
+ * ioctl fails (`syscall` `'read physical address'`), `ERR_CEC_UNSUPPORTED`
+ * on platforms other than Linux, `ERR_CEC_NATIVE_LOAD` if this Linux
+ * platform has no prebuilt binary.
+ */
+export async function readPhysAddr(path: string): Promise<string | null> {
+  const result = loadBinding().readPhysAddr(path)
+  if (result.error) throw toCecError(result.error)
+  return result.physicalAddress ?? null
+}
+
 /** The name of the key with this code, or `null` if it has none. */
 export function keyName(code: number): KeyName | null {
   return KEY_NAMES.get(code) ?? null
