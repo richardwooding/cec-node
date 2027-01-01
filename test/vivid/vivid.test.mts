@@ -24,9 +24,10 @@ import {
   testBinding,
   TV,
   type VividTv,
+  waitFor,
 } from '../helpers.mts'
 
-const { CecDevice: Device, KEY_CODES } = cec
+const { CecDevice: Device, KEY_CODES, readPhysAddr, VENDOR_LG, VENDOR_PANASONIC, VENDOR_SAMSUNG, VENDOR_TOSHIBA } = cec
 
 const env = process.env
 const tvPath = env.CEC_TEST_TV
@@ -60,11 +61,15 @@ class Tv {
     this.tv = tv
   }
 
-  /** With `audioSystem`, the TV adapter also claims logical address 5 as an audio system. */
-  static async open(audioSystem = false): Promise<Tv> {
+  /**
+   * With `audioSystem`, the TV adapter also claims logical address 5 as an
+   * audio system. With `vendorId`, it claims with that vendor ID, which
+   * its kernel then reports in `<Device Vendor ID>` (default: none).
+   */
+  static async open(audioSystem = false, vendorId?: number): Promise<Tv> {
     const open = testBinding.VividTv?.open
     if (!open) throw new Error('test binding has no VividTv (not built on Linux?)')
-    return new Tv(await open(tvPath!, audioSystem))
+    return new Tv(await open(tvPath!, audioSystem, vendorId))
   }
 
   async send(op: number, to: number, ...operands: number[]) {
@@ -89,6 +94,19 @@ class Tv {
     }
   }
 
+  /** Waits for a message that satisfies `pred`, skipping anything else. */
+  async expectWhere(what: string, pred: (m: number[]) => boolean): Promise<number[]> {
+    const deadline = Date.now() + TIMEOUT
+    const skipped: string[] = []
+    for (;;) {
+      const left = deadline - Date.now()
+      const m = left > 0 ? await this.tv.recv(left) : null
+      if (!m) throw new Error(`TV: no ${what} within ${TIMEOUT} ms; saw ${skipped}`)
+      if (pred(m)) return m
+      skipped.push(hex(m))
+    }
+  }
+
   /** Discards whatever has arrived so far. */
   async drain() {
     while (await this.tv.recv(0)) {
@@ -96,11 +114,11 @@ class Tv {
     }
   }
 
-  /** Waits until the device has handled everything sent before now. */
-  async sync() {
+  /** Waits until the device (at `at`, default 4) has handled everything sent before now. */
+  async sync(at = PLAYBACK) {
     await this.drain()
-    await this.send(Op.GiveDevicePowerStatus, PLAYBACK)
-    await this.expect(PLAYBACK, TV, Op.ReportPowerStatus)
+    await this.send(Op.GiveDevicePowerStatus, at)
+    await this.expect(at, TV, Op.ReportPowerStatus)
   }
 
   close() {
@@ -332,11 +350,26 @@ describe('vivid', { skip, concurrency: false }, () => {
     await rec.waitFor('disconnected', TIMEOUT)
     assert.equal(device.connected, false)
     assert.equal(device.physicalAddress, null)
+    assert.equal(await readPhysAddr(playbackPath!), null, 'readPhysAddr while unplugged')
     setConnected(hotplug!.connect)
     await rec.waitFor('connected', TIMEOUT)
     assert.deepEqual(rec.names(), ['disconnected', 'connected'])
     assert.equal(device.physicalAddress, '1.0.0.0')
     assert.equal(device.logicalAddress, PLAYBACK)
+    assert.equal(await readPhysAddr(playbackPath!), '1.0.0.0')
+  })
+
+  // The unplugged case is in the hotplug test, which waits for the link to
+  // settle after replugging.
+  test('readPhysAddr reads both sides without claiming anything', async () => {
+    const tv = await Tv.open()
+    cleanup.push(() => tv.close())
+    // Earlier tests leave the playback adapter with an address claimed.
+    testBinding.vividClearLogAddrs!(playbackPath!)
+    assert.equal(testBinding.vividLogAddrMask!(playbackPath!), 0)
+    assert.equal(await readPhysAddr(tvPath!), '0.0.0.0')
+    assert.equal(await readPhysAddr(playbackPath!), '1.0.0.0')
+    assert.equal(testBinding.vividLogAddrMask!(playbackPath!), 0, 'readPhysAddr claimed a logical address')
   })
 
   test('open while unplugged, connected once plugged in', { skip: skipHotplug }, async () => {
@@ -349,5 +382,139 @@ describe('vivid', { skip, concurrency: false }, () => {
     await rec.waitFor('connected', TIMEOUT)
     assert.equal(device.physicalAddress, '1.0.0.0')
   })
-})
 
+  describe('TV brands', () => {
+    /** Claims the TV address again with no vendor ID once the test is done (after the TV is closed). */
+    function restoreTv() {
+      cleanup.push(async () => (await Tv.open()).close())
+    }
+
+    /** A TV that reports `vendorId`, and a connected device. */
+    async function startVendor(vendorId: number, options: { matchTvVendor?: boolean } = {}): Promise<Bench> {
+      restoreTv()
+      const tv = await Tv.open(false, vendorId)
+      cleanup.push(() => tv.close())
+      const device = await Device.open({ path: playbackPath!, osdName: ADAPTER_OSD_NAME, ...options })
+      cleanup.push(() => device.close())
+      const rec = new Recorder(device)
+      await rec.waitFor('connected', TIMEOUT)
+      await tv.drain()
+      return { tv, device, rec }
+    }
+
+    async function waitTvVendor(device: CecDevice, v: number) {
+      await waitFor(() => device.tvVendorId === v, TIMEOUT, `TV vendor ${v.toString(16)} (have ${device.tvVendorId})`)
+    }
+
+    test('the device learns the TV vendor on connect', async () => {
+      const { tv, device } = await startVendor(VENDOR_LG)
+      await waitTvVendor(device, VENDOR_LG)
+      await tv.sync()
+    })
+
+    test('a TV without a vendor ID: stays unknown', async () => {
+      const { tv, device } = await start()
+      // The query and the TV kernel's Feature Abort are both done by the
+      // time a second round trip completes.
+      await tv.sync()
+      await tv.sync()
+      assert.equal(device.tvVendorId, null)
+    })
+
+    test('Toshiba: Top Menu and DVD Menu', async () => {
+      const { tv, rec } = await startVendor(VENDOR_TOSHIBA)
+      rec.clear()
+      for (const code of [0x10, 0x11]) {
+        await tv.send(Op.VendorCommandWithId, PLAYBACK, 0x00, 0x00, 0x39, 0x44, code)
+        await tv.send(Op.VendorCommandWithId, PLAYBACK, 0x00, 0x00, 0x39, 0x45)
+      }
+      await rec.waitCount(4, TIMEOUT)
+      assert.deepEqual(
+        rec.events.map((e) => e.arg),
+        [
+          { key: 'MediaTopMenu', code: 0x10, pressed: true },
+          { key: 'MediaTopMenu', code: 0x10, pressed: false },
+          { key: 'MediaContextMenu', code: 0x11, pressed: true },
+          { key: 'MediaContextMenu', code: 0x11, pressed: false },
+        ],
+      )
+    })
+
+    test('LG: SimpLink init, connect and power on', async () => {
+      const { tv, device, rec } = await startVendor(VENDOR_LG)
+      await waitTvVendor(device, VENDOR_LG)
+      rec.clear()
+      await tv.send(Op.VendorCommand, PLAYBACK, 0x01)
+      assert.deepEqual(await tv.expect(PLAYBACK, TV, Op.VendorCommand), [0x02, 0x05], 'SimpLink init ack')
+      await tv.send(Op.VendorCommand, PLAYBACK, 0x04, 0x01)
+      assert.deepEqual(await tv.expect(PLAYBACK, TV, Op.VendorCommand), [0x05, 0x01], 'SimpLink device mode')
+      await tv.send(Op.VendorCommand, PLAYBACK, 0x03, 0x00)
+      assert.deepEqual(await tv.expect(PLAYBACK, BROADCAST, Op.ActiveSource), [0x10, 0x00], 'Active Source after power on')
+      await rec.waitFor('activeSource', TIMEOUT)
+      assert.equal(device.active, true)
+    })
+
+    test('Panasonic: capabilities on request and on power-up', async () => {
+      const { tv, device } = await startVendor(VENDOR_PANASONIC)
+      await waitTvVendor(device, VENDOR_PANASONIC)
+      const caps = [0x10, 0x02, 0xff, 0xff, 0x00, 0x05, 0x05, 0x45, 0x55, 0x5c, 0x58, 0x32]
+      await tv.send(Op.VendorCommand, PLAYBACK, 0x10, 0x01, 0x05)
+      assert.deepEqual(await tv.expect(PLAYBACK, TV, Op.VendorCommand), caps, 'Panasonic capabilities')
+      await tv.send(Op.VendorCommandWithId, BROADCAST, 0x00, 0x80, 0x45, 0x20, 0x00)
+      assert.deepEqual(await tv.expect(PLAYBACK, TV, Op.VendorCommand), caps, 'Panasonic capabilities after power-up')
+    })
+
+    test('a Samsung TV gets no answer to LG or Panasonic vendor commands', async () => {
+      const { tv, device } = await startVendor(VENDOR_SAMSUNG)
+      await waitTvVendor(device, VENDOR_SAMSUNG)
+      await tv.drain()
+      await tv.send(Op.VendorCommand, PLAYBACK, 0x01)
+      await tv.send(Op.VendorCommand, PLAYBACK, 0x10, 0x01, 0x05)
+      await tv.send(Op.GiveDevicePowerStatus, PLAYBACK)
+      await tv.expectWhere('<Report Power Status> (sync)', (m) => {
+        const fromUs = m[0]! >> 4 === PLAYBACK
+        if (fromUs && (m[1] === Op.VendorCommand || m[1] === Op.FeatureAbort)) {
+          throw new Error(`answered a vendor command for a Samsung TV: ${hex(m)}`)
+        }
+        return fromUs && m[1] === Op.ReportPowerStatus
+      })
+    })
+
+    // The re-claim can move the device to logical address 8; the cleanup
+    // puts the playback adapter back at 4 with no vendor ID (Go's
+    // restorePlayback) after the device closes and before the TV drops
+    // its vendor ID.
+    test('matchTvVendor: re-claims with the LG vendor ID without a disconnect', async () => {
+      restoreTv()
+      cleanup.push(() => testBinding.vividRestorePlayback!(playbackPath!, ADAPTER_OSD_NAME))
+      const tv = await Tv.open(false, VENDOR_LG)
+      cleanup.push(() => tv.close())
+      const device = await Device.open({ path: playbackPath!, osdName: ADAPTER_OSD_NAME, matchTvVendor: true })
+      cleanup.push(() => device.close())
+      const rec = new Recorder(device)
+
+      // The kernel broadcasts <Device Vendor ID> once it has claimed the
+      // address again.
+      const m = await tv.expectWhere(
+        '<Device Vendor ID> 00:e0:91 from the playback device',
+        (m) => m[0]! >> 4 !== TV && (m[0]! & 0x0f) === BROADCAST && m[1] === Op.DeviceVendorId && hex(m.slice(2)) === '00:e0:91',
+      )
+      const at = m[0]! >> 4
+      const la = testBinding.vividLogAddrs!(playbackPath!)
+      assert.deepEqual(la, { vendorId: VENDOR_LG, numLogAddrs: 1, logAddr: at }, 'playback log addrs')
+
+      // The device carries on at its (possibly new) address.
+      await waitFor(() => device.logicalAddress === at, TIMEOUT, `logical address ${at} (have ${device.logicalAddress})`)
+      await tv.sync(at)
+      assert.deepEqual(
+        rec.names().filter((n) => n === 'connected' || n === 'disconnected'),
+        ['connected'],
+        're-claim reported a connection change',
+      )
+      assert.equal(device.tvVendorId, VENDOR_LG)
+      // And the LG handshake now reaches it.
+      await tv.send(Op.VendorCommand, at, 0x01)
+      assert.deepEqual(await tv.expect(at, TV, Op.VendorCommand), [0x02, 0x05], 'SimpLink init ack')
+    })
+  })
+})

@@ -36,6 +36,22 @@ export type VolumeTarget = 'auto' | 'tv' | 'audioSystem'
 
 const VOLUME_TARGETS: readonly string[] = ['auto', 'tv', 'audioSystem']
 
+// TV vendor IDs (24-bit IEEE OUIs), the values of
+// CecDevice.tvVendorId for the brands with quirks (see "TV brands" in the
+// README). Defined here, not loaded from the binding, so importing them
+// never fails; the unit tests check them against cec-playback's.
+
+/** Samsung's vendor ID, `0x0000f0`: a {@link CecDevice.tvVendorId} value. */
+export const VENDOR_SAMSUNG = 0x0000f0
+/** Toshiba's vendor ID, `0x000039`: a {@link CecDevice.tvVendorId} value. */
+export const VENDOR_TOSHIBA = 0x000039
+/** Philips' vendor ID, `0x00903e`: a {@link CecDevice.tvVendorId} value. */
+export const VENDOR_PHILIPS = 0x00903e
+/** LG's vendor ID, `0x00e091`: a {@link CecDevice.tvVendorId} value. */
+export const VENDOR_LG = 0x00e091
+/** Panasonic's vendor ID, `0x008045`: a {@link CecDevice.tvVendorId} value. */
+export const VENDOR_PANASONIC = 0x008045
+
 /** Options for {@link CecDevice.open}. */
 export interface OpenOptions {
   /** The CEC device node. Default `/dev/cec0`. */
@@ -56,6 +72,15 @@ export interface OpenOptions {
    * the audio system if one has been seen, otherwise the TV.
    */
   volumeTarget?: VolumeTarget
+  /**
+   * Claim the TV's vendor ID when the TV reports LG, Panasonic, Toshiba or
+   * Philips, as libcec does: some of these only start their handshakes
+   * with a device of their own brand. The adapter drops and re-claims its
+   * logical address to do so, which is not reported as a disconnect (the
+   * address may change, e.g. from 4 to 8). Default `false`. See "TV
+   * brands" in the README.
+   */
+  matchTvVendor?: boolean
 }
 
 /** A remote-control key press or release. Every press is followed by a release. */
@@ -229,14 +254,14 @@ export class CecDevice extends EventEmitter<CecDeviceEvents> {
    * delivered on later turns of the event loop, so none are missed.
    */
   static async open(options: OpenOptions = {}): Promise<CecDevice> {
-    const { path = '/dev/cec0', osdName = '', wakeTV = false, volumeTarget = 'auto' } = options
+    const { path = '/dev/cec0', osdName = '', wakeTV = false, volumeTarget = 'auto', matchTvVendor = false } = options
     if (!VOLUME_TARGETS.includes(volumeTarget)) {
       throw new TypeError(`cec: volumeTarget must be 'auto', 'tv' or 'audioSystem', not ${JSON.stringify(volumeTarget)}`)
     }
     const { NativeDevice } = loadBinding()
     const native = new NativeDevice()
     const device = new CecDevice(native)
-    const error = native.open(path, osdName, wakeTV, volumeTarget, (ev) => device.#dispatch(ev))
+    const error = native.open(path, osdName, wakeTV, volumeTarget, matchTvVendor, (ev) => device.#dispatch(ev))
     if (error) throw toCecError(error)
     return device
   }
@@ -284,6 +309,17 @@ export class CecDevice extends EventEmitter<CecDeviceEvents> {
    */
   get audioSystemPresent(): boolean {
     return this.#native.audioSystemPresent
+  }
+
+  /**
+   * The TV's vendor ID (a 24-bit IEEE OUI, e.g. {@link VENDOR_LG}), from
+   * its `<Device Vendor ID>`: the device asks for it each time it
+   * connects. `null` until the TV answers (some never do), after a
+   * disconnect, and once closed. It decides which brand's quirks apply
+   * (see "TV brands" in the README).
+   */
+  get tvVendorId(): number | null {
+    return this.#native.tvVendorId ?? null
   }
 
   /** The name the TV shows for this device (after truncation; `Linux` if none was given). */
@@ -445,6 +481,36 @@ export class CecDevice extends EventEmitter<CecDeviceEvents> {
   [Symbol.asyncIterator](): AsyncIterableIterator<CecEvent> {
     return this.events()
   }
+}
+
+/**
+ * Reads the physical address of a CEC device node, e.g. `'1.0.0.0'`,
+ * without opening a {@link CecDevice}: nothing is claimed and nothing is
+ * sent on the bus. It resolves `null` when no TV is connected to that HDMI
+ * port (the address is `f.f.f.f`), as {@link CecDevice.physicalAddress}
+ * does, so on a board with several ports (a Raspberry Pi 4 has
+ * `/dev/cec0` and `/dev/cec1`) it tells which one the TV is on:
+ *
+ * ```ts
+ * import { readdirSync } from 'node:fs'
+ * import { readPhysAddr } from 'cec-playback'
+ *
+ * for (const name of readdirSync('/dev').filter((n) => n.startsWith('cec'))) {
+ *   const addr = await readPhysAddr(`/dev/${name}`).catch(() => null)
+ *   if (addr) console.log(`the TV is on /dev/${name} at ${addr}`)
+ * }
+ * ```
+ *
+ * Rejects with a {@link CecError}: `ERR_CEC_IO` if the node can't be
+ * opened (`syscall` `'open'`, `systemCode` `'ENOENT'`, `'EACCES'`…) or the
+ * ioctl fails (`syscall` `'read physical address'`), `ERR_CEC_UNSUPPORTED`
+ * on platforms other than Linux, `ERR_CEC_NATIVE_LOAD` if this Linux
+ * platform has no prebuilt binary.
+ */
+export async function readPhysAddr(path: string): Promise<string | null> {
+  const result = loadBinding().readPhysAddr(path)
+  if (result.error) throw toCecError(result.error)
+  return result.physicalAddress ?? null
 }
 
 /** The name of the key with this code, or `null` if it has none. */

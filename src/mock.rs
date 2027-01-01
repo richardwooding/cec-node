@@ -6,11 +6,13 @@
 //! transmitted. It behaves like the Linux adapter where that matters: it
 //! has an OSD name of its own (the one given at open, defaulting to
 //! `Linux`), and `state()` reflects a state change as soon as it is
-//! queued, as the kernel's does.
+//! queued, as the kernel's does. `set_vendor_id` records its calls (and
+//! fails on request) but changes nothing: the test drives the re-claim's
+//! state changes itself.
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
@@ -32,6 +34,8 @@ pub struct MockTransport {
     state: Mutex<State>,
     sent: Mutex<Vec<Vec<u8>>>,
     osd_name: OnceLock<String>,
+    vendor_calls: Mutex<Vec<u32>>,
+    vendor_fail: AtomicBool,
 }
 
 static BUSES: LazyLock<Mutex<HashMap<u32, Arc<MockTransport>>>> =
@@ -88,6 +92,17 @@ impl Transport for MockTransport {
     fn osd_name(&self) -> Option<&str> {
         self.osd_name.get().map(String::as_str)
     }
+
+    fn set_vendor_id(&self, vendor_id: u32) -> std::result::Result<(), CecError> {
+        lock(&self.vendor_calls).push(vendor_id);
+        if self.vendor_fail.load(Ordering::Relaxed) {
+            return Err(CecError::Io {
+                context: "set log addrs",
+                source: io::Error::from_raw_os_error(libc::EBUSY),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// A fake CEC bus for the unit tests.
@@ -114,6 +129,8 @@ impl MockBus {
             state: Mutex::new(State::DISCONNECTED),
             sent: Mutex::new(Vec::new()),
             osd_name: OnceLock::new(),
+            vendor_calls: Mutex::new(Vec::new()),
+            vendor_fail: AtomicBool::new(false),
         });
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         lock(&BUSES).insert(id, bus.clone());
@@ -172,6 +189,19 @@ impl MockBus {
     #[napi]
     pub fn transmitted(&self) -> Vec<Vec<u8>> {
         lock(&self.bus.sent).clone()
+    }
+
+    /// The vendor IDs the device asked the transport to claim
+    /// (`Transport::set_vendor_id`), in order.
+    #[napi]
+    pub fn vendor_id_calls(&self) -> Vec<u32> {
+        lock(&self.bus.vendor_calls).clone()
+    }
+
+    /// Makes `set_vendor_id` fail (`EBUSY`) while `fail` is true.
+    #[napi]
+    pub fn set_vendor_id_fails(&self, fail: bool) {
+        self.bus.vendor_fail.store(fail, Ordering::Relaxed);
     }
 
     /// Forgets the transmitted frames.

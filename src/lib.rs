@@ -3,7 +3,8 @@
 //!
 //! This is the native half of the npm package. It exposes one class,
 //! [`NativeDevice`], which the TypeScript wrapper (`lib/index.ts`) turns
-//! into the public `CecDevice` EventEmitter. Nothing here is public API.
+//! into the public `CecDevice` EventEmitter, and [`read_phys_addr`],
+//! behind the public `readPhysAddr`. Nothing here is public API.
 //!
 //! Threading: [`NativeDevice::open`] opens the adapter on the calling (JS)
 //! thread (an `open(2)` and a few non-blocking ioctls), then runs
@@ -58,6 +59,24 @@ pub fn key_names() -> Vec<NativeKey> {
             })
         })
         .collect()
+}
+
+/// The crate's vendor ID constants, by name (`VENDOR_LG`…). The
+/// TypeScript wrapper defines them itself, so that importing them never
+/// loads the binding; the unit tests compare the two. Test builds only.
+#[cfg(feature = "test-helpers")]
+#[napi]
+pub fn vendor_ids() -> std::collections::HashMap<String, u32> {
+    [
+        ("VENDOR_SAMSUNG", cec_playback::VENDOR_SAMSUNG),
+        ("VENDOR_TOSHIBA", cec_playback::VENDOR_TOSHIBA),
+        ("VENDOR_PHILIPS", cec_playback::VENDOR_PHILIPS),
+        ("VENDOR_LG", cec_playback::VENDOR_LG),
+        ("VENDOR_PANASONIC", cec_playback::VENDOR_PANASONIC),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
 }
 
 /// An event, or an end-of-run notice, from the device thread.
@@ -167,6 +186,34 @@ pub struct NativeState {
     pub logical_address: Option<u32>,
 }
 
+/// What [`read_phys_addr`] found: an address or a structured error.
+#[napi(object)]
+pub struct NativePhysAddr {
+    /// `a.b.c.d`; absent when no TV is connected to that port (`f.f.f.f`)
+    /// or on error.
+    pub physical_address: Option<String>,
+    pub error: Option<NativeError>,
+}
+
+/// Reads the physical address of the CEC device node at `path` without
+/// opening a device: cec-playback's `read_phys_addr`, which opens the node
+/// read-only, issues `CEC_ADAP_G_PHYS_ADDR` and closes it. Nothing is
+/// claimed or sent. Returns errors (structured, so JS gets the errno)
+/// instead of throwing.
+#[napi]
+pub fn read_phys_addr(path: String) -> NativePhysAddr {
+    match cec_playback::read_phys_addr(&path) {
+        Ok(pa) => NativePhysAddr {
+            physical_address: (pa != PhysAddr::INVALID).then(|| pa.to_string()),
+            error: None,
+        },
+        Err(e) => NativePhysAddr {
+            physical_address: None,
+            error: Some(NativeError::from(&e)),
+        },
+    }
+}
+
 /// The JS `volumeTarget` option as the crate's [`VolumeTarget`].
 fn parse_volume_target(s: &str) -> Result<VolumeTarget> {
     match s {
@@ -214,11 +261,12 @@ impl NativeDevice {
 
     /// Opens the adapter at `path` with OSD name `osd_name` and starts the
     /// device thread. The volume target is `auto`, `tv` or `audioSystem`
-    /// (anything else throws). Returns why the adapter could not be opened
+    /// (anything else throws); `match_tv_vendor` is the crate's
+    /// `Options::match_tv_vendor`. Returns why the adapter could not be opened
     /// (structured, so JS gets the errno) instead of throwing; `null` on
     /// success.
     #[napi(
-        ts_args_type = "path: string, osdName: string, wakeTv: boolean, volumeTarget: 'auto' | 'tv' | 'audioSystem', onEvent: (event: NativeEvent) => void"
+        ts_args_type = "path: string, osdName: string, wakeTv: boolean, volumeTarget: 'auto' | 'tv' | 'audioSystem', matchTvVendor: boolean, onEvent: (event: NativeEvent) => void"
     )]
     pub fn open(
         &self,
@@ -226,6 +274,7 @@ impl NativeDevice {
         osd_name: String,
         wake_tv: bool,
         volume_target: String,
+        match_tv_vendor: bool,
         on_event: EventCallback,
     ) -> Result<Option<NativeError>> {
         let volume_target = parse_volume_target(&volume_target)?;
@@ -238,11 +287,10 @@ impl NativeDevice {
             Err(e) => return Ok(Some(NativeError::from(&e))),
         };
         let callback = Arc::new(on_event);
-        let options = Options {
-            wake_tv,
-            volume_target,
-            ..Options::default()
-        };
+        let options = Options::default()
+            .with_wake_tv(wake_tv)
+            .with_volume_target(volume_target)
+            .with_match_tv_vendor(match_tv_vendor);
         let device = Arc::new(Device::new(transport, options, JsSink(callback.clone())));
         let stop = StopToken::new();
 
@@ -322,6 +370,14 @@ impl NativeDevice {
     #[napi(getter)]
     pub fn audio_system_present(&self) -> bool {
         self.device().is_some_and(|d| d.audio_system_present())
+    }
+
+    /// The TV's vendor ID (24 bits) from its `<Device Vendor ID>`, asked
+    /// for on each connect; `null` until the TV answers, after a
+    /// disconnect, and when closed.
+    #[napi(getter)]
+    pub fn tv_vendor_id(&self) -> Option<u32> {
+        self.device().and_then(|d| d.tv_vendor_id())
     }
 
     /// The OSD name the device uses (after truncation and defaulting).

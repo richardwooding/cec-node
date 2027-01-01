@@ -22,6 +22,10 @@ export interface MockBus {
   fail(): void
   transmitted(): number[][]
   clearTransmitted(): void
+  /** The vendor IDs the device asked the transport to claim, in order. */
+  vendorIdCalls(): number[]
+  /** Makes the transport's set_vendor_id fail (EBUSY) while true. */
+  setVendorIdFails(fail: boolean): void
 }
 
 export interface VividTv {
@@ -34,8 +38,14 @@ export interface TestBinding {
   MockBus: new () => MockBus
   /** Every named key, in code order, from cec-playback's `Key::ALL`. */
   keyNames(): { name: string; code: number }[]
-  VividTv?: { open(path: string, audioSystem?: boolean): Promise<VividTv> }
+  /** cec-playback's vendor ID constants, by name. */
+  vendorIds(): Record<string, number>
+  VividTv?: { open(path: string, audioSystem?: boolean, vendorId?: number): Promise<VividTv> }
   vividSetControl?: (video: string, id: number, value: number) => void
+  vividClearLogAddrs?: (path: string) => void
+  vividLogAddrMask?: (path: string) => number
+  vividLogAddrs?: (path: string) => { vendorId: number; numLogAddrs: number; logAddr: number }
+  vividRestorePlayback?: (path: string, osdName: string) => void
 }
 
 export const testBinding = createRequire(import.meta.url)(nativePath) as TestBinding
@@ -66,6 +76,12 @@ export const Op = {
   MenuStatus: 0x8e,
   GiveDevicePowerStatus: 0x8f,
   ReportPowerStatus: 0x90,
+  DeviceVendorId: 0x87,
+  VendorCommand: 0x89,
+  VendorRemoteButtonDown: 0x8a,
+  VendorRemoteButtonUp: 0x8b,
+  GiveDeviceVendorId: 0x8c,
+  VendorCommandWithId: 0xa0,
 } as const
 
 export const TV = 0
