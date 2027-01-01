@@ -15,11 +15,12 @@ export declare class NativeDevice {
   /**
    * Opens the adapter at `path` with OSD name `osd_name` and starts the
    * device thread. The volume target is `auto`, `tv` or `audioSystem`
-   * (anything else throws). Returns why the adapter could not be opened
+   * (anything else throws); `match_tv_vendor` is the crate's
+   * `Options::match_tv_vendor`. Returns why the adapter could not be opened
    * (structured, so JS gets the errno) instead of throwing; `null` on
    * success.
    */
-  open(path: string, osdName: string, wakeTv: boolean, volumeTarget: 'auto' | 'tv' | 'audioSystem', onEvent: (event: NativeEvent) => void): NativeError | null
+  open(path: string, osdName: string, wakeTv: boolean, volumeTarget: 'auto' | 'tv' | 'audioSystem', matchTvVendor: boolean, onEvent: (event: NativeEvent) => void): NativeError | null
   /** One Touch Play. Returns false if the device is closed. */
   oneTouchPlay(): boolean
   /** Asks the TV to go to standby. Returns false if the device is closed. */
@@ -45,6 +46,12 @@ export declare class NativeDevice {
    * bus since the HDMI link came up. False when closed.
    */
   get audioSystemPresent(): boolean
+  /**
+   * The TV's vendor ID (24 bits) from its `<Device Vendor ID>`, asked
+   * for on each connect; `null` until the TV answers, after a
+   * disconnect, and when closed.
+   */
+  get tvVendorId(): number | null
   /** The OSD name the device uses (after truncation and defaulting). */
   get osdName(): string
   state(): NativeState

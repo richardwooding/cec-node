@@ -30,7 +30,9 @@ player needs:
 - **Remote keys:** the TV forwards its remote's buttons; you get a `key`
   event for each press and each release, with the key's name (`'Select'`,
   `'Up'`, `'RootMenu'`, `'Back'`, `'Play'`…) and its code. Codes without a
-  name arrive with `key: null`.
+  name arrive with `key: null`. Samsung TVs send some buttons, Return among
+  them, as vendor remote buttons; those arrive as keys too, as do a few
+  other brands' quirks (see [TV brands](#tv-brands)).
 - **One Touch Play:** wake the TV and switch it to your input, on demand
   (`oneTouchPlay()`) or automatically when the TV is connected
   (`wakeTV: true`).
@@ -102,7 +104,7 @@ TypeScript types are included.
 
 | Name | What it is |
 | --- | --- |
-| `CecDevice.open({ path?, osdName?, wakeTV?, volumeTarget? })` | Opens the adapter (default `/dev/cec0`) and starts the device. Resolves to a `CecDevice`; rejects with a `CecError`. |
+| `CecDevice.open({ path?, osdName?, wakeTV?, volumeTarget?, matchTvVendor? })` | Opens the adapter (default `/dev/cec0`) and starts the device. Resolves to a `CecDevice`; rejects with a `CecError`. |
 | `device.on(event, listener)` | A typed `EventEmitter`. Events: `'key'` (`{ key, code, pressed }`), `'activeSource'`, `'inactiveSource'`, `'standby'`, `'connected'`, `'disconnected'`, `'error'` (`CecError`), `'close'`. |
 | `device.events()`, `for await (const ev of device)` | The same events as `{ type, ... }` objects; an `error` is thrown, `close` ends the loop. |
 | `device.oneTouchPlay()`, `device.standbyTV()` | Wake and switch the TV to this input (emits `activeSource`); put the TV to standby. |
@@ -111,10 +113,12 @@ TypeScript types are included.
 | `device.active`, `device.connected` | Whether this device is the active source; whether a TV is connected and an address claimed. |
 | `device.physicalAddress`, `device.logicalAddress` | E.g. `'1.0.0.0'` and `4`, or `null` while not connected. |
 | `device.osdName`, `device.closed` | The name the TV shows; whether the device has stopped. |
+| `device.tvVendorId` | The TV's vendor ID (e.g. `VENDOR_LG`), or `null` until the TV reports it (see [TV brands](#tv-brands)). |
 | `device.close()` | Stops the device and closes the adapter. Resolves within about 250 ms, after `close` is emitted. |
 | `CecError` | `code` is `'ERR_CEC_UNSUPPORTED'`, `'ERR_CEC_IO'` (with `errno`, `systemCode` such as `'EACCES'`, and `syscall`), `'ERR_CEC_DEVICE'`, `'ERR_CEC_CLOSED'`, `'ERR_CEC_NATIVE_LOAD'` or `'ERR_CEC'`. |
 | `readPhysAddr(path)` | Resolves a device node's physical address (`'1.0.0.0'`, or `null` when no TV is on that port) without claiming anything (see [Which HDMI port?](#which-hdmi-port)). |
 | `KEY_CODES`, `KEY_NAMES`, `keyName(code)`, `KeyName` | The key names and codes (the names the Rust and Go libraries use). |
+| `VENDOR_SAMSUNG`, `VENDOR_TOSHIBA`, `VENDOR_PHILIPS`, `VENDOR_LG`, `VENDOR_PANASONIC` | TV vendor IDs, to compare with `device.tvVendorId`. |
 
 An `'error'` event means the adapter failed (for example a USB adapter was
 unplugged); the device stops and `'close'` follows. As with any
@@ -174,6 +178,53 @@ accept. If the keys do nothing, try the other target.
 The package ships CommonJS and an ES module entry point; the ES module
 re-exports the CommonJS build, so mixing `import` and `require` in one app
 still gives one `CecDevice` class.
+
+## TV brands
+
+Some TVs send remote keys, or expect a handshake, in their own
+vendor-specific way. The device asks the TV for its vendor ID each time it
+connects (`device.tvVendorId` reports it, as `VENDOR_LG`, `VENDOR_SAMSUNG`
+and so on, or `null` until the TV answers) and handles these, following
+[libcec](https://github.com/Pulse-Eight/libcec)'s vendor handlers:
+
+| TV | What the device does | Automatic? |
+| --- | --- | --- |
+| Samsung (Anynet+) | Reads `<Vendor Remote Button Down/Up>` as key presses and releases: Return arrives as `'Back'`. | Yes |
+| Toshiba | Reads the Top Menu and DVD Menu buttons, which arrive as vendor commands, as `'MediaTopMenu'` and `'MediaContextMenu'` (libcec calls them Top Menu and DVD Menu). | Yes |
+| Philips | The TV repeats a held key's press without a release, and some keys (Info) keep repeating after one press. For navigation, number, colour and Exit keys a repeat becomes a release and a new press; repeats of other keys are dropped. | Yes, when the TV reports Philips |
+| LG (SimpLink) | Answers the SimpLink handshake: init, connect and power-status requests. When the TV asks to power the device on, it becomes the active source (and emits `activeSource`). | When the TV reports LG; the TV may only start SimpLink with `matchTvVendor` |
+| Panasonic | Answers the TV's request, and its power-up broadcast, with the capabilities that enable more buttons on its remote. | When the TV reports Panasonic; may need `matchTvVendor` |
+
+The `matchTvVendor` option (off by default) makes the device claim the
+TV's vendor ID for an LG, Panasonic, Toshiba or Philips TV, as libcec
+does: some of these only start their handshakes with a device of their
+own brand.
+
+```js
+const device = await CecDevice.open({ matchTvVendor: true })
+```
+
+The adapter drops and re-claims its logical address to do so, which is
+not reported as a disconnect (no `disconnected` or `connected`, and no
+second One Touch Play with `wakeTV`); the address can change (vivid hands
+out 8 instead of 4), so read `device.logicalAddress` again if you use it.
+If the re-claim fails, the device carries on with the vendor ID it has
+and a lost address is reported as a disconnect as usual (the Rust crate
+logs a warning through the `log` crate, which this package does not
+surface).
+
+Other TVs are unaffected: without the TV reporting that vendor, these
+vendor commands are ignored as before.
+
+All of this is done by the Rust crate cec-playback, which ports it from
+the Go library. Only Samsung has been tried with a real TV, and that was
+with the Go library; the other brands follow libcec's handlers and have
+been tested only against vivid, in the Go and Rust libraries and in this
+package, so reports are welcome. Compared with libcec this is simpler: an
+LG power-on claims the active source at once instead of after 3 s, the
+device always reports its power as on (libcec sometimes says standby or
+"turning on" to an LG), and libcec's timers and power-state tracking for
+these brands are left out.
 
 ## Requirements
 
@@ -237,7 +288,12 @@ physical address), remote keys, One Touch Play and `wakeTV`, `standbyTV()`
 (without a `standby` event of its own), standby from the TV, Set Stream
 Path / Routing Change / Active Source, the volume keys (to the TV, and to
 an audio system the emulator claims as a second logical address), the
-async iterator, `close()` releasing the adapter, and hotplug.
+async iterator, `close()` releasing the adapter, hotplug, and the TV
+brands: the emulator claims with a vendor ID, and the tests check that
+the device learns it, Toshiba's keys, LG's SimpLink handshake,
+Panasonic's capabilities, no answer for a Samsung, and `matchTvVendor`
+re-claiming with LG's vendor ID without a disconnect (the playback
+adapter is put back at address 4 with no vendor ID afterwards).
 
 They are skipped unless these are set:
 

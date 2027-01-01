@@ -55,4 +55,12 @@ impl Transport for AnyTransport {
             AnyTransport::Mock(m) => Transport::osd_name(&**m),
         }
     }
+
+    fn set_vendor_id(&self, vendor_id: u32) -> Result<(), Error> {
+        match self {
+            AnyTransport::Adapter(a) => Transport::set_vendor_id(a, vendor_id),
+            #[cfg(feature = "test-helpers")]
+            AnyTransport::Mock(m) => Transport::set_vendor_id(&**m, vendor_id),
+        }
+    }
 }

@@ -15,7 +15,10 @@ assert.equal(typeof native.readPhysAddr, 'function', 'native binding has no read
 assert.equal(native.MockBus, undefined, 'release binding contains test helpers')
 assert.equal(native.VividTv, undefined, 'release binding contains test helpers')
 
-const { CecDevice, CecError, readPhysAddr } = await import('../dist/index.mjs')
+assert.ok('tvVendorId' in native.NativeDevice.prototype, 'native binding has no tvVendorId')
+
+const { CecDevice, CecError, readPhysAddr, VENDOR_LG } = await import('../dist/index.mjs')
+assert.equal(VENDOR_LG, 0x00e091)
 const err = await CecDevice.open({ path: '/dev/cec-smoke-test-missing' }).catch((e) => e)
 assert.ok(err instanceof CecError, `expected a CecError, got ${err}`)
 if (process.platform === 'linux') {
